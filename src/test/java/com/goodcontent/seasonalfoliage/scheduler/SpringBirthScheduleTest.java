@@ -95,6 +95,15 @@ final class SpringBirthScheduleTest {
         assertFalse(SpringBirthSchedule.admit(true, false, true), "removed generation stays removed");
     }
 
+    @Test void generationRejectsReversedOrOverlappingLeafIntervalsButAllowsTouchingEnds() {
+        for (var habit : new SpeciesProfile.Habit[]{SpeciesProfile.Habit.TEMPERATE, SpeciesProfile.Habit.TROPICAL}) {
+            assertTrue(SpringBirthSchedule.shouldInitialize(habit, true, 7.5, 7, 1, 8, 11));
+            assertTrue(SpringBirthSchedule.shouldInitialize(habit, true, 8, 7, 1, 8, 11));
+            assertFalse(SpringBirthSchedule.shouldInitialize(habit, true, 7.5, 7, 1.1, 8, 11));
+            assertFalse(SpringBirthSchedule.shouldInitialize(habit, true, 9, 9, 1, 8, 11));
+        }
+    }
+
     @Test void invalidCalendarWindowsFailClosed() {
         assertFalse(temperate(Double.NaN));
         assertFalse(temperate(-1));

@@ -7,11 +7,15 @@ import net.minecraft.nbt.StringTag;
 import net.minecraft.world.level.ChunkPos;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Pure NBT marker validation; does not create chunks or assert game/world publication. */
@@ -88,6 +92,25 @@ final class GenerationCanopyDataTest {
         strings.add(StringTag.valueOf("not a canopy receipt"));
         wrongType.put("leaves", strings);
         assertFalse(valid(wrongType, CHUNK));
+    }
+
+    @Test void nativeStateNeedsExactlyTheRegisteredPropertyNamesAndStringValues() {
+        List<String> names = List.of("distance", "persistent", "waterlogged");
+        CompoundTag exact = new CompoundTag();
+        exact.putString("distance", "2");
+        exact.putString("persistent", "false");
+        exact.putString("waterlogged", "false");
+        assertSame(exact, GenerationCanopyData.exactProperties(exact, names, Function.identity()));
+        assertNull(GenerationCanopyData.exactProperties(null, names, Function.identity()));
+        assertNull(GenerationCanopyData.exactProperties(StringTag.valueOf("opaque"), names, Function.identity()));
+        CompoundTag partial = exact.copy(); partial.remove("persistent");
+        assertNull(GenerationCanopyData.exactProperties(partial, names, Function.identity()));
+        partial.putString("fabricated", "false");
+        assertNull(GenerationCanopyData.exactProperties(partial, names, Function.identity()));
+        CompoundTag wrongType = exact.copy(); wrongType.putInt("distance", 2);
+        assertNull(GenerationCanopyData.exactProperties(wrongType, names, Function.identity()));
+        CompoundTag propertyless = new CompoundTag();
+        assertSame(propertyless, GenerationCanopyData.exactProperties(propertyless, List.<String>of(), Function.identity()));
     }
 
     @Test void clearedReceiptIsNotAValidGeneration() {

@@ -16,7 +16,7 @@ public record SpeciesProfile(ResourceLocation speciesId, Habit habit,
         Objects.requireNonNull(speciesId, "speciesId");
         Objects.requireNonNull(habit, "habit");
         Objects.requireNonNull(bloomVisual, "bloomVisual");
-        if (!bloomVisual.matches("[a-z0-9_]+")) {
+        if (bloomVisual.length() > VisualProfileLimits.MAX_BLOOM_VISUAL_LENGTH || !bloomVisual.matches("[a-z0-9_]+")) {
             throw new IllegalArgumentException("Invalid bloomVisual for " + speciesId);
         }
         time(leafOutStart, "leafOutStart");
@@ -45,10 +45,18 @@ public record SpeciesProfile(ResourceLocation speciesId, Habit habit,
         if (habit == Habit.EVERGREEN && (leafOutDuration != 0 || shedStart != shedEnd)) {
             throw new IllegalArgumentException(speciesId + ": evergreen cannot shed or leaf out");
         }
-        if ((habit == Habit.TEMPERATE || habit == Habit.TROPICAL) &&
-            (leafOutDuration <= 0 || shedEnd <= shedStart)) {
-            throw new IllegalArgumentException(speciesId + ": deciduous species needs leaf-out and shedding intervals");
+        if ((habit == Habit.TEMPERATE || habit == Habit.TROPICAL)
+                && !orderedDeciduousWindows(leafOutStart, leafOutDuration, shedStart, shedEnd)) {
+            throw new IllegalArgumentException(speciesId + ": deciduous leaf-out must finish no later than shedding starts");
         }
+    }
+
+    public boolean hasVisualProfile() { return habit != Habit.UNCHANGED; }
+
+    public static boolean orderedDeciduousWindows(double leafStart, double duration, double shedStart, double shedEnd) {
+        return Double.isFinite(leafStart) && Double.isFinite(duration) && leafStart >= 0 && duration > 0
+                && Double.isFinite(shedStart) && Double.isFinite(shedEnd)
+                && leafStart + duration <= shedStart && shedStart < shedEnd && shedEnd <= 12;
     }
 
     private static void time(double value, String name) {

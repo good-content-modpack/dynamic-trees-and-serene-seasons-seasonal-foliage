@@ -12,11 +12,7 @@ public final class SpringBirthSchedule {
         return (habit == SpeciesProfile.Habit.TEMPERATE
                 || habit == SpeciesProfile.Habit.TROPICAL && tropicalEligible)
                 && Double.isFinite(phase) && phase >= 0 && phase < 12
-                && Double.isFinite(leafOutStart) && Double.isFinite(leafOutDuration)
-                && leafOutStart >= 0 && leafOutStart < 12
-                && leafOutDuration > 0 && leafOutStart + leafOutDuration <= 12
-                && Double.isFinite(shedStart) && Double.isFinite(shedEnd)
-                && shedStart >= 0 && shedStart < shedEnd && shedEnd <= 12
+                && SpeciesProfile.orderedDeciduousWindows(leafOutStart, leafOutDuration, shedStart, shedEnd)
                 && (phase < leafOutStart + leafOutDuration || phase >= shedStart);
     }
 

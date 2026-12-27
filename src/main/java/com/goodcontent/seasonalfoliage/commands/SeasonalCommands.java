@@ -3,6 +3,7 @@ package com.goodcontent.seasonalfoliage.commands;
 import com.goodcontent.seasonalfoliage.BetterSeasonalTrees;
 import com.goodcontent.seasonalfoliage.catalogue.SeasonalCatalogue;
 import com.goodcontent.seasonalfoliage.catalogue.SpeciesProfile;
+import com.goodcontent.seasonalfoliage.runtime.GenerationCanopyData;
 import com.goodcontent.seasonalfoliage.runtime.SeasonalRuntime;
 import com.ferreusveritas.dynamictrees.block.rooty.RootyBlock;
 import com.ferreusveritas.dynamictrees.tree.species.Species;
@@ -106,11 +107,12 @@ public final class SeasonalCommands {
     }
 
     private static boolean loadedRoot(CommandSourceStack source, ServerLevel level, BlockPos root) {
-        if (!level.hasChunkAt(root)) {
-            source.sendFailure(Component.literal("Root chunk is not loaded at " + root));
+        var chunk = GenerationCanopyData.publishedChunk(level, root);
+        if (chunk == null) {
+            source.sendFailure(Component.literal("Root chunk is not published at " + root));
             return false;
         }
-        if (!(level.getBlockState(root).getBlock() instanceof RootyBlock)) {
+        if (!(chunk.getBlockState(root).getBlock() instanceof RootyBlock)) {
             source.sendFailure(Component.literal("No native Dynamic Trees root at " + root));
             return false;
         }

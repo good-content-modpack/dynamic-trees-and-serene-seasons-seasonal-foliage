@@ -33,6 +33,11 @@ final class CataloguePublication {
                 throw new IllegalArgumentException("Unknown live Dynamic Trees species: " + id);
             }
         }
+        long wireCount = candidate.profiles().values().stream().filter(SpeciesProfile::hasVisualProfile).count();
+        if (wireCount > VisualProfileLimits.MAX_PROFILES) {
+            throw new IllegalArgumentException("Too many seasonal visual profiles: " + wireCount + " (limit "
+                    + VisualProfileLimits.MAX_PROFILES + ")");
+        }
         current = new Snapshot(candidate.profiles(), current.revision() + 1);
         return candidate;
     }

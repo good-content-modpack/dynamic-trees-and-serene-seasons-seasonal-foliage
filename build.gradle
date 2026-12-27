@@ -215,11 +215,10 @@ tasks.register('preparePersistenceAttempt') {
             new File(persistenceDir, 'eula.txt').text = 'eula=true\n'
             new File(persistenceDir, 'server.properties').text = 'level-seed=8675309\nlevel-type=minecraft:flat\ngenerate-structures=false\nmax-tick-time=120000\nview-distance=6\nsimulation-distance=6\nserver-ip=127.0.0.1\nserver-port=0\nonline-mode=false\n'
         } else {
-            if (!new File(persistenceDir, 'success-write.json').isFile() ||
-                    !new File(persistenceDir, 'world/level.dat').isFile() ||
-                    new File(persistenceDir, 'read-started.marker').exists())
-                throw new GradleException('Read requires one completed write stage and cannot be retried in place')
-            new File(persistenceDir, 'read-started.marker').text = 'Two-process read stage started\n'
+            exec {
+                commandLine 'python3', '-B', 'scripts/verify_persistence.py', persistenceDir.absolutePath,
+                    '--claim-read', persistenceMode
+            }
         }
     }
 }
@@ -227,7 +226,7 @@ tasks.matching { it.name.startsWith('prepareRunServer') }.configureEach { depend
 tasks.register('runPersistenceServer') { dependsOn 'runServer' }
 tasks.register('verifyNativeLog', Exec) {
     dependsOn 'runGameTestServer'
-    commandLine 'python3', '-B', 'scripts/verify_native.py', new File(attemptDir, 'logs/latest.log').absolutePath, '7'
+    commandLine 'python3', '-B', 'scripts/verify_native.py', new File(attemptDir, 'logs/latest.log').absolutePath, '9'
 }
 tasks.register('verifyRuntimeJar', Exec) {
     dependsOn 'stageRuntimeJar'

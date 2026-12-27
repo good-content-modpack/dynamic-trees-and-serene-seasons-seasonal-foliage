@@ -3,6 +3,7 @@ package com.goodcontent.seasonalfoliage.network;
 import com.goodcontent.seasonalfoliage.scheduler.SeasonClock;
 import com.goodcontent.seasonalfoliage.catalogue.SeasonalCatalogue;
 import com.goodcontent.seasonalfoliage.catalogue.SpeciesProfile;
+import com.goodcontent.seasonalfoliage.catalogue.VisualProfileLimits;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
@@ -61,7 +62,7 @@ public final class SeasonalNetwork {
     private static void sendVisualProfiles(ServerPlayer player) {
         ProfileSnapshot snapshot = publishedProfiles();
         List<VisualProfile> profiles = snapshot.profiles().values().stream()
-                .filter(profile -> profile.habit() != SpeciesProfile.Habit.UNCHANGED)
+                .filter(SpeciesProfile::hasVisualProfile)
                 .sorted(java.util.Comparator.comparing(SpeciesProfile::speciesId)).map(profile -> {
             return new VisualProfile(profile.speciesId(), profile.leafOutStart(), profile.leafOutDuration(),
                     profile.shedStart(), profile.shedEnd(), profile.bloomStart(), profile.bloomEnd(),
@@ -117,23 +118,20 @@ public final class SeasonalNetwork {
             buffer.writeDouble(profile.bloomStart());
             buffer.writeDouble(profile.bloomEnd());
             buffer.writeInt(profile.autumnColor());
-            buffer.writeUtf(profile.bloomVisual(), 64);
+            buffer.writeUtf(profile.bloomVisual(), VisualProfileLimits.MAX_BLOOM_VISUAL_LENGTH);
             buffer.writeEnum(profile.habit());
         }
 
         private static VisualProfile decode(FriendlyByteBuf buffer) {
             return new VisualProfile(buffer.readResourceLocation(), buffer.readDouble(), buffer.readDouble(),
                     buffer.readDouble(), buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
-                    buffer.readInt(), buffer.readUtf(64), buffer.readEnum(SpeciesProfile.Habit.class));
+                    buffer.readInt(), buffer.readUtf(VisualProfileLimits.MAX_BLOOM_VISUAL_LENGTH), buffer.readEnum(SpeciesProfile.Habit.class));
         }
     }
 
     public record VisualProfilesPacket(long revision, List<VisualProfile> profiles) {
-        // The RU catalogue has 68 profiles. Bound the same snapshot on both sides of login.
-        private static final int MAX_PROFILES = 128;
-
         static void encode(VisualProfilesPacket packet, FriendlyByteBuf buffer) {
-            if (packet.revision() < 0 || packet.profiles().size() > MAX_PROFILES)
+            if (packet.revision() < 0 || packet.profiles().size() > VisualProfileLimits.MAX_PROFILES)
                 throw new IllegalArgumentException("Invalid seasonal visual profile payload");
             buffer.writeVarLong(packet.revision());
             buffer.writeVarInt(packet.profiles().size());
@@ -143,7 +141,7 @@ public final class SeasonalNetwork {
         static VisualProfilesPacket decode(FriendlyByteBuf buffer) {
             long revision = buffer.readVarLong();
             int count = buffer.readVarInt();
-            if (revision < 0 || count < 0 || count > MAX_PROFILES)
+            if (revision < 0 || count < 0 || count > VisualProfileLimits.MAX_PROFILES)
                 throw new IllegalArgumentException("Invalid seasonal visual profile payload");
             List<VisualProfile> profiles = new ArrayList<>(count);
             for (int index = 0; index < count; index++) profiles.add(VisualProfile.decode(buffer));

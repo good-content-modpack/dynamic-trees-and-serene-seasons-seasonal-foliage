@@ -28,6 +28,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.saveddata.SavedData;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -81,6 +82,7 @@ public final class PersistenceFixture {
         try {
             if (!initialized) initialize();
             MinecraftServer server = event.getServer();
+            requireOwnedWorld(server);
             require(tick == 0 && server.getTickCount() == 0,
                 "early damage hook did not run before the first server/runtime tick");
             ServerLevel level = server.getLevel(Level.OVERWORLD);
@@ -111,6 +113,7 @@ public final class PersistenceFixture {
         try {
             if (!initialized) initialize();
             MinecraftServer server = event.getServer();
+            if (tick == 0) requireOwnedWorld(server);
             ServerLevel level = server.getLevel(Level.OVERWORLD);
             require(level != null, "Overworld is unavailable");
             tick++;
@@ -159,6 +162,13 @@ public final class PersistenceFixture {
                 "read stage must run in a different JVM");
         }
         initialized = true;
+    }
+
+    private static void requireOwnedWorld(MinecraftServer server) throws IOException {
+        Path expected = attempt.resolve("world");
+        Path opened = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        require(opened.equals(expected) && !Files.isSymbolicLink(expected) && Files.isDirectory(expected)
+            && opened.toRealPath().equals(expected), "refusing redirected persistence fixture world: " + opened);
     }
 
     private static void writeStage(MinecraftServer server, ServerLevel level) throws IOException {

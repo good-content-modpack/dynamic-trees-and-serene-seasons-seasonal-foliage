@@ -63,25 +63,29 @@ public final class GenerationCanopyData {
     private static final Map<ChunkAccess, CompoundTag> CARRIERS = Collections.synchronizedMap(new WeakHashMap<>());
     private GenerationCanopyData() {}
 
+    private static ChunkAccess carrier(ChunkAccess chunk) {
+        return chunk instanceof ImposterProtoChunk wrapper ? wrapper.getWrapped() : chunk;
+    }
     public static void transfer(ChunkAccess source, ChunkAccess target) {
         synchronized (CARRIERS) {
-            CompoundTag data = CARRIERS.get(source);
-            if (data != null) CARRIERS.put(target, data.copy());
+            ChunkAccess from = carrier(source), to = carrier(target);
+            if (from == to) return;
+            CompoundTag data = CARRIERS.get(from);
+            if (data != null) CARRIERS.put(to, data.copy());
         }
     }
     public static CompoundTag snapshot(ChunkAccess chunk) {
         synchronized (CARRIERS) {
-            CompoundTag data = CARRIERS.get(chunk);
-            if (data == null && chunk instanceof ImposterProtoChunk wrapper)
-                data = CARRIERS.get(wrapper.getWrapped());
+            CompoundTag data = CARRIERS.get(carrier(chunk));
             return data == null ? new CompoundTag() : data.copy();
         }
     }
     public static void replace(ChunkAccess chunk, CompoundTag data) {
         synchronized (CARRIERS) {
-            if (data.isEmpty()) CARRIERS.remove(chunk);
-            else CARRIERS.put(chunk, data.copy());
-            chunk.setUnsaved(true);
+            ChunkAccess owner = carrier(chunk);
+            if (data.isEmpty()) CARRIERS.remove(owner);
+            else CARRIERS.put(owner, data.copy());
+            owner.setUnsaved(true);
         }
     }
     /** Native geometry, not an arbitrary receipt cap, bounds successful FEATURES writes. */
@@ -336,17 +340,25 @@ public final class GenerationCanopyData {
         return property.getName(state.getValue(property));
     }
     public static BlockState decode(CompoundTag tag) {
+        if (!tag.contains("block", Tag.TAG_STRING)) return null;
         ResourceLocation id = ResourceLocation.tryParse(tag.getString("block"));
         if (id == null || !ForgeRegistries.BLOCKS.containsKey(id)) return null;
         BlockState state = ForgeRegistries.BLOCKS.getValue(id).defaultBlockState();
-        CompoundTag properties = tag.getCompound("properties");
-        for (String key : properties.getAllKeys()) {
-            var property = state.getBlock().getStateDefinition().getProperty(key);
-            if (property == null || !properties.contains(key, Tag.TAG_STRING)) return null;
-            state = withProperty(state, property, properties.getString(key));
+        var expected = state.getProperties();
+        CompoundTag properties = exactProperties(tag.get("properties"), expected,
+                net.minecraft.world.level.block.state.properties.Property::getName);
+        if (properties == null) return null;
+        for (var property : expected) {
+            state = withProperty(state, property, properties.getString(property.getName()));
             if (state == null) return null;
         }
         return state;
+    }
+    static <P> CompoundTag exactProperties(Tag raw, java.util.Collection<P> expected,
+                                           java.util.function.Function<P, String> name) {
+        if (!(raw instanceof CompoundTag properties) || properties.size() != expected.size()) return null;
+        for (P property : expected) if (!properties.contains(name.apply(property), Tag.TAG_STRING)) return null;
+        return properties;
     }
     private static <T extends Comparable<T>> BlockState withProperty(BlockState state,
                      net.minecraft.world.level.block.state.properties.Property<T> property, String value) {
@@ -412,7 +424,7 @@ public final class GenerationCanopyData {
                 && actual.setValue(LeavesBlock.DISTANCE, intended.getValue(LeavesBlock.DISTANCE)) == intended;
     }
 
-    static LevelChunk publishedChunk(ServerLevel level, BlockPos pos) {
+    public static LevelChunk publishedChunk(ServerLevel level, BlockPos pos) {
         return publishedChunk(level, pos.getX() >> 4, pos.getZ() >> 4);
     }
     static LevelChunk publishedChunk(ServerLevel level, int x, int z) {
@@ -538,8 +550,6 @@ public final class GenerationCanopyData {
         CompoundTag data = event.getData().getCompound(KEY);
         if (!validatePayload(data, event.getChunk().getPos(),
                 event.getChunk().getMinBuildHeight(), event.getChunk().getMaxBuildHeight())) return;
-        CARRIERS.put(event.getChunk(), data.copy());
-        if (event.getChunk() instanceof ImposterProtoChunk imposter)
-            transfer(imposter, imposter.getWrapped());
+        CARRIERS.put(carrier(event.getChunk()), data.copy());
     }
 }
