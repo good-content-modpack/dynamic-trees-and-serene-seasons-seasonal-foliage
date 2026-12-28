@@ -20,6 +20,18 @@ final class SeasonalScheduleTest {
         }
     }
 
+    @Test void endpointJitterRemainsInsideItsOwnStratumAfterRounding() {
+        for (int count : new int[]{1, 4, 257, Integer.MAX_VALUE}) {
+            for (int rank : new int[]{0, count / 2, count - 1}) {
+                double low = (double) rank / count;
+                double high = (rank + 1.0) / count;
+                assertEquals(low, SeasonalSchedule.quantile(rank, count, 0));
+                double almostNext = SeasonalSchedule.quantile(rank, count, Math.nextDown(1.0));
+                assertTrue(almostNext >= low && almostNext < high);
+            }
+        }
+    }
+
     @Test void inverseSmoothstepSpansIntervalAndReverseRankRestoresInsideFirst() {
         int count = 312;
         double firstShed = SeasonalSchedule.deadline(8.5, .5, 0, count, .5);

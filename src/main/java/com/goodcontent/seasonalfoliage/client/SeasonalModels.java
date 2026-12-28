@@ -9,6 +9,7 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.client.resources.model.ModelResourceLocation;
+import net.minecraft.client.resources.model.ModelBakery;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -36,12 +37,14 @@ import java.util.Set;
 @Mod.EventBusSubscriber(modid = "seasonal_foliage", bus = Mod.EventBusSubscriber.Bus.MOD,
         value = Dist.CLIENT)
 public final class SeasonalModels {
+    private static final Map<ModelBakery, Map<String, ClientVisualDefinitions.Definition>> pending =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     private SeasonalModels() {}
 
     @SubscribeEvent
     public static void registerAdditional(ModelEvent.RegisterAdditional event) {
         Map<String, ClientVisualDefinitions.Definition> definitions =
-                ClientVisualDefinitions.reload(Minecraft.getInstance().getResourceManager());
+                ClientVisualDefinitions.read(Minecraft.getInstance().getResourceManager());
         for (ClientVisualDefinitions.Definition definition : definitions.values()) {
             event.register(definition.greenModel());
             event.register(definition.autumnModel());
@@ -59,8 +62,7 @@ public final class SeasonalModels {
     @SubscribeEvent
     public static void modifyBakingResult(ModelEvent.ModifyBakingResult event) {
         Map<String, ClientVisualDefinitions.Definition> definitions =
-                ClientVisualDefinitions.reload(Minecraft.getInstance().getResourceManager());
-        ClientCalendar.visualDefinitionsReloaded(definitions);
+                ClientVisualDefinitions.read(Minecraft.getInstance().getResourceManager());
         Map<ResourceLocation, BakedModel> models = event.getModels();
         Map<String, ModelVariants> variants = loadVariants(models, definitions);
         Set<ResourceLocation> leavesWrapped = new HashSet<>();
@@ -72,21 +74,29 @@ public final class SeasonalModels {
 
         for (Block block : NaturalCanopies.resolve(definitions).keySet()) {
             ResourceLocation id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block);
-            if (leavesWrapped.add(id)) wrapModel(models, id, false, variants);
+            leavesWrapped.add(id);
         }
         for (Species species : Species.REGISTRY.getAll()) {
             for (DynamicLeavesBlock leaves : registeredLeafBlocks) {
                 if (species.isValidLeafBlock(leaves)) {
                     ResourceLocation id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(leaves);
-                    if (leavesWrapped.add(id)) wrapModel(models, id, false, variants);
+                    leavesWrapped.add(id);
                 }
             }
             BranchBlock branch = species.getFamily().getBranch().orElse(null);
             if (branch != null) {
                 ResourceLocation id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(branch);
-                if (branchesWrapped.add(id)) wrapModel(models, id, true, variants);
+                branchesWrapped.add(id);
             }
         }
+        wrapModels(models, leavesWrapped, branchesWrapped, variants);
+        pending.put(event.getModelBakery(), definitions);
+    }
+
+    @SubscribeEvent
+    public static void bakingCompleted(ModelEvent.BakingCompleted event) {
+        var definitions = pending.remove(event.getModelBakery());
+        if (definitions != null) ClientCalendar.visualDefinitionsReloaded(definitions);
     }
 
     private static Map<String, ModelVariants> loadVariants(Map<ResourceLocation, BakedModel> models,
@@ -101,18 +111,19 @@ public final class SeasonalModels {
         return Map.copyOf(result);
     }
 
-    private static void wrapModel(Map<ResourceLocation, BakedModel> models, ResourceLocation blockId,
-                                  boolean branch, Map<String, ModelVariants> variants) {
-        boolean found = false;
-        for (Map.Entry<ResourceLocation, BakedModel> entry : models.entrySet()) {
-            ResourceLocation key = entry.getKey();
-            if (!(key instanceof ModelResourceLocation) || !key.getNamespace().equals(blockId.getNamespace())
-                    || !key.getPath().equals(blockId.getPath())) continue;
-            found = true;
-            if (branch) entry.setValue(new SeasonalBranch(entry.getValue(), variants));
-            else entry.setValue(new SeasonalLeaves(entry.getValue(), variants));
+    private static void wrapModels(Map<ResourceLocation, BakedModel> models, Set<ResourceLocation> leaves,
+                                   Set<ResourceLocation> branches, Map<String, ModelVariants> variants) {
+        var remaining = new HashSet<>(leaves);
+        remaining.addAll(branches);
+        for (var entry : models.entrySet()) {
+            if (!(entry.getKey() instanceof ModelResourceLocation key)) continue;
+            // ModelResourceLocation equality includes the state variant.
+            var id = new ResourceLocation(key.getNamespace(), key.getPath());
+            if (leaves.contains(id)) entry.setValue(new SeasonalLeaves(entry.getValue(), variants));
+            if (branches.contains(id)) entry.setValue(new SeasonalBranch(entry.getValue(), variants));
+            remaining.remove(id);
         }
-        if (!found) throw new IllegalStateException("Missing installed Dynamic Trees block model for " + blockId);
+        if (!remaining.isEmpty()) throw new IllegalStateException("Missing installed Dynamic Trees block models for " + remaining);
     }
 
     private static BakedModel requiredModel(Map<ResourceLocation, BakedModel> models, ResourceLocation id) {
@@ -196,15 +207,19 @@ public final class SeasonalModels {
         @Override
         public List<BakedQuad> getQuads(BlockState state, Direction side, RandomSource random,
                                         ModelData data, RenderType renderType) {
-            List<BakedQuad> result = new ArrayList<>(originalModel.getQuads(state, side, random, data, renderType));
+            List<BakedQuad> original = originalModel.getQuads(state, side, random, data, renderType);
             VisualProfile owner = data.get(OWNER);
-            if (owner == null || (renderType != null && renderType != RenderType.cutout())) return result;
+            if (owner == null || (renderType != null && renderType != RenderType.cutout())) return original;
             ClientCalendar.VisualStage stage = ClientCalendar.visualStage(owner);
             ModelVariants variants = variants(owner);
             if (variants == null || variants.branch() == null
                     || (stage != ClientCalendar.VisualStage.SPARSE_BLOOM
-                    && stage != ClientCalendar.VisualStage.FULL_BLOOM)) return result;
-            result.addAll(variants.branch().getQuads(state, side, random, data, null));
+                    && stage != ClientCalendar.VisualStage.FULL_BLOOM)) return original;
+            List<BakedQuad> overlay = variants.branch().getQuads(state, side, random, data, null);
+            if (overlay.isEmpty()) return original;
+            List<BakedQuad> result = new ArrayList<>(original.size() + overlay.size());
+            result.addAll(original);
+            result.addAll(overlay);
             return result;
         }
 

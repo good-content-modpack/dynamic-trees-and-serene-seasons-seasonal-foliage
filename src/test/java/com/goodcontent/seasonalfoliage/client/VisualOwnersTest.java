@@ -26,6 +26,19 @@ class VisualOwnersTest {
         }
     }
 
+    @Test void conflictingLeafOutWindowsVetoOwnershipInEitherOrder() {
+        var early = profile("example:early", "birch", 1);
+        var late = new VisualProfile(new ResourceLocation("example:late"), 1, early.leafOutDuration(),
+                early.shedStart(), early.shedEnd(), early.bloomStart(), early.bloomEnd(), early.autumnColor(),
+                early.bloomVisual(), early.habit());
+        for (boolean earlyFirst : new boolean[]{true, false}) {
+            var owners = new VisualOwners<String>();
+            owners.include("leaves", earlyFirst ? early : late);
+            owners.include("leaves", earlyFirst ? late : early);
+            assertTrue(owners.snapshot().isEmpty());
+        }
+    }
+
     @Test void onlyMatchingVisualsAndWindowsCanShareABlock() {
         var birch = profile("dynamictrees:birch", "birch", 1);
         var tall = profile("dynamictrees:tall_birch", "birch", 1);

@@ -101,7 +101,8 @@ public final class ClientCalendar {
                     ? VisualStage.SPARSE_BLOOM : VisualStage.FULL_BLOOM;
         }
         if (ArchwoodCalendar.seasonalShade(visual.bloomVisual(), atPhase)) return VisualStage.AUTUMN;
-        if (definition.winterModel() != null && (atPhase < visual.leafOutStart() || atPhase >= visual.shedEnd()))
+        if (definition.winterModel() != null && visual.habit() != Habit.EVERGREEN
+                && (atPhase < visual.leafOutStart() || atPhase >= visual.shedEnd()))
             return VisualStage.WINTER;
         if (visual.habit() == Habit.TEMPERATE
                 && visual.shedEnd() > visual.shedStart()
@@ -149,7 +150,7 @@ public final class ClientCalendar {
         if (packet.revision() < profileRevision) return;
         Map<String, ClientVisualDefinitions.Definition> definitions = ClientVisualDefinitions.current();
         if (definitions.isEmpty()) {
-            definitions = ClientVisualDefinitions.reload(Minecraft.getInstance().getResourceManager());
+            definitions = ClientVisualDefinitions.read(Minecraft.getInstance().getResourceManager());
         }
         Map<ResourceLocation, VisualProfile> next = new HashMap<>();
         for (VisualProfile profile : packet.profiles()) {
@@ -168,14 +169,33 @@ public final class ClientCalendar {
     }
 
     public static void visualDefinitionsReloaded(Map<String, ClientVisualDefinitions.Definition> definitions) {
-        natural = NaturalCanopies.resolve(definitions);
-        if (!visualProfiles.isEmpty()) {
-            for (VisualProfile profile : visualProfiles.values()) {
-                if (!definitions.containsKey(profile.bloomVisual()))
-                    throw new IllegalStateException("Reloaded client visuals are missing " + profile.bloomVisual());
-            }
-            requestRefresh();
+        if (!Minecraft.getInstance().isSameThread()) throw new IllegalStateException("Seasonal model publication must run on the client thread");
+        for (VisualProfile profile : visualProfiles.values()) {
+            if (!definitions.containsKey(profile.bloomVisual()))
+                throw new IllegalStateException("Reloaded client visuals are missing " + profile.bloomVisual());
         }
+        natural = NaturalCanopies.resolve(definitions);
+        ClientVisualDefinitions.publish(definitions);
+        PetalParticles.clear();
+        SharedBloomBranches.reset();
+        requestRefresh();
+    }
+
+    @SubscribeEvent public static void onClientChunkLoad(net.minecraftforge.event.level.ChunkEvent.Load event) {
+        invalidateSharedBloom(event);
+    }
+
+    @SubscribeEvent public static void onClientChunkUnload(net.minecraftforge.event.level.ChunkEvent.Unload event) {
+        invalidateSharedBloom(event);
+    }
+
+    private static void invalidateSharedBloom(net.minecraftforge.event.level.ChunkEvent event) {
+        if (!(event.getLevel() instanceof ClientLevel level)) return;
+        var client = Minecraft.getInstance();
+        var chunk = event.getChunk().getPos();
+        client.execute(() -> {
+            if (client.level == level) SharedBloomBranches.invalidate(level,chunk);
+        });
     }
 
     private static void validate(VisualProfile profile) {
@@ -211,14 +231,17 @@ public final class ClientCalendar {
         enabled = packet.enabled();
         if (dimensionChanged || previousEnabled != enabled) requestRefresh();
         else if (previousPhase != phase) {
-            Set<Block> blocks = new HashSet<>(changed);
+            Set<Block> blocks = new HashSet<>();
             visuals.forEach((block, profile) -> {
                 if (visualStage(profile, previousPhase, true) != visualStage(profile)) blocks.add(block);
             });
             natural.forEach((block, profile) -> {
                 if (visualStage(profile, previousPhase, true) != visualStage(profile)) blocks.add(block);
             });
-            if (!blocks.isEmpty()) schedule(blocks);
+            if (!blocks.isEmpty()) {
+                if (refreshIndex >= 0) blocks.addAll(changed);
+                schedule(blocks);
+            }
         }
     }
     public static BlockPos nearbyOwnedBloom(ClientLevel level, BlockPos center, int radius) {

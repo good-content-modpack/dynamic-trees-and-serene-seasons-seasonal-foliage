@@ -25,6 +25,7 @@ final class VisualOwners<K> {
 
     private static boolean sameVisual(VisualProfile a, VisualProfile b) {
         return a.bloomVisual().equals(b.bloomVisual()) && a.habit() == b.habit()
+                && a.leafOutStart() == b.leafOutStart()
                 && a.bloomStart() == b.bloomStart() && a.bloomEnd() == b.bloomEnd()
                 && a.shedStart() == b.shedStart() && a.shedEnd() == b.shedEnd();
     }

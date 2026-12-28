@@ -57,11 +57,10 @@ import java.util.UUID;
 public final class PersistenceFixture {
     private static final BlockPos ROOT = new BlockPos(0, 180, 0);
     private static final ResourceLocation BIRCH = new ResourceLocation("dynamictrees:birch");
-    private static final Path EXPECTED_PARENT = Path.of(
-        "/home/dev/mod_source/dynamic-trees-and-serene-seasons-seasonal-foliage/evidence/persistence");
+    private static Path expectedParent;
     private static final int WRITE_DEADLINE = 2000;
     private static final int READ_DEADLINE = 2000;
-    private static boolean initialized, stopped;
+    private static boolean initialized, stopped, ownedAttemptPath;
     private static String stage, mode;
     private static Path attempt;
     private static int tick;
@@ -132,10 +131,16 @@ public final class PersistenceFixture {
         mode = System.getProperty("seasonal_foliage.persistenceMode", "winter");
         require(mode.equals("winter") || mode.equals("partialAutumn") || mode.equals("earlyBranchDamage"),
             "persistenceMode must be winter, partialAutumn, or earlyBranchDamage");
-        attempt = Path.of(System.getProperty("user.dir", "")).toRealPath();
-        require(attempt.getParent() != null && attempt.getParent().equals(EXPECTED_PARENT.toRealPath()) &&
+        String bound = System.getProperty("seasonal_foliage.persistenceParent", "");
+        require(!bound.isBlank(), "missing configured persistence evidence parent");
+        Path parent = Path.of(bound);
+        require(parent.isAbsolute() && parent.equals(parent.toRealPath()), "redirected persistence evidence parent");
+        expectedParent = parent;
+        attempt = Path.of(System.getProperty("user.dir", "")).toAbsolutePath();
+        require(attempt.equals(attempt.toRealPath()) && expectedParent.equals(attempt.getParent()) &&
                 attempt.getFileName().toString().matches("[A-Za-z0-9_-]{1,80}"),
             "refusing world outside evidence/persistence/<attempt>: " + attempt);
+        ownedAttemptPath = true;
         require(SeasonalCatalogue.all().size() == 11 && SeasonalCatalogue.profile(BIRCH) != null
                 && SeasonalCatalogue.profile(new ResourceLocation("dynamictrees:cherry")) != null
                 && SeasonalCatalogue.profile(new ResourceLocation("dynamictrees:spruce")) != null,
@@ -381,8 +386,7 @@ public final class PersistenceFixture {
         failure.addProperty("stage", stage == null ? "uninitialized" : stage);
         failure.addProperty("tick", tick);
         failure.addProperty("reason", problem.toString());
-        if (attempt != null && attempt.getParent() != null &&
-            attempt.getParent().equals(EXPECTED_PARENT)) {
+        if (ownedAttemptPath) {
             try { writeJson("failure-" + stage + ".json", failure); }
             catch (Exception writeFailure) { problem.addSuppressed(writeFailure); }
         }

@@ -28,6 +28,7 @@ public final class PetalParticles {
     private static final int SEARCH_RADIUS = 32;
     private static final Set<Petal> LIVE = new LinkedHashSet<>();
     private static int tick;
+    private static ClientLevel activeLevel;
 
     private PetalParticles() {}
 
@@ -39,7 +40,15 @@ public final class PetalParticles {
             clear();
             return;
         }
-        if (++tick % SPAWN_INTERVAL != 0 || LIVE.size() >= MAX_LIVE) return;
+        if (activeLevel != minecraft.level) {
+            clear();
+            activeLevel = minecraft.level;
+        }
+        if (minecraft.isPaused()) return;
+        ++tick;
+        // The engine can discard whole particle queues without calling remove().
+        LIVE.removeIf(petal -> tick - petal.born >= petal.lifetimeTicks());
+        if (tick % SPAWN_INTERVAL != 0 || LIVE.size() >= MAX_LIVE) return;
 
         int wanted = ThreadLocalRandom.current().nextInt(1, MAX_PER_TICK + 1);
         int emitted = 0;
@@ -54,7 +63,7 @@ public final class PetalParticles {
             if (definition == null || definition.petalSprite() == null) break;
             TextureAtlasSprite sprite = minecraft.getTextureAtlas(TextureAtlas.LOCATION_BLOCKS)
                     .apply(definition.petalSprite());
-            if (sprite == null) break;
+            if (sprite == null || !definition.petalSprite().equals(sprite.contents().name())) continue;
             double x = bloom.getX() + 0.2 + ThreadLocalRandom.current().nextDouble(0.6);
             double y = bloom.getY() + 0.55 + ThreadLocalRandom.current().nextDouble(0.45);
             double z = bloom.getZ() + 0.2 + ThreadLocalRandom.current().nextDouble(0.6);
@@ -68,17 +77,22 @@ public final class PetalParticles {
     public static void clear() {
         for (Petal petal : Set.copyOf(LIVE)) petal.remove();
         LIVE.clear();
+        activeLevel = null;
+        tick = 0;
     }
 
     private static void released(Petal petal) { LIVE.remove(petal); }
 
     private static final class Petal extends TextureSheetParticle {
         private final float spin;
+        private final int born = PetalParticles.tick;
+
+        private int lifetimeTicks() { return lifetime + 1; }
 
         private Petal(ClientLevel level, double x, double y, double z,
                       TextureAtlasSprite sprite, java.util.Random random) {
-            super(level, x, y, z,
-                    (random.nextDouble() - 0.5) * 0.018,
+            super(level, x, y, z);
+            setParticleSpeed((random.nextDouble() - 0.5) * 0.018,
                     -0.018 - random.nextDouble() * 0.02,
                     (random.nextDouble() - 0.5) * 0.018);
             setSprite(sprite);

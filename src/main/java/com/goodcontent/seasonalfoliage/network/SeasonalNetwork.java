@@ -41,7 +41,7 @@ public final class SeasonalNetwork {
     }
 
     public static void sendCalendar(ServerPlayer player, SeasonClock.Reading reading) {
-        sendVisualProfiles(player);
+        sendVisualProfiles(player, visualProfilesPacket());
         sendDayUpdate(player, reading);
     }
 
@@ -56,10 +56,17 @@ public final class SeasonalNetwork {
     }
 
     private static void onDatapackSync(OnDatapackSyncEvent event) {
-        for (ServerPlayer player : event.getPlayers()) sendVisualProfiles(player);
+        var players = event.getPlayers();
+        if (players.isEmpty()) return;
+        var packet = visualProfilesPacket();
+        for (ServerPlayer player : players) sendVisualProfiles(player, packet);
     }
 
-    private static void sendVisualProfiles(ServerPlayer player) {
+    private static void sendVisualProfiles(ServerPlayer player, VisualProfilesPacket packet) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), packet);
+    }
+
+    private static VisualProfilesPacket visualProfilesPacket() {
         ProfileSnapshot snapshot = publishedProfiles();
         List<VisualProfile> profiles = snapshot.profiles().values().stream()
                 .filter(SpeciesProfile::hasVisualProfile)
@@ -68,8 +75,7 @@ public final class SeasonalNetwork {
                     profile.shedStart(), profile.shedEnd(), profile.bloomStart(), profile.bloomEnd(),
                     profile.autumnColor(), profile.bloomVisual(), profile.habit());
         }).toList();
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
-                new VisualProfilesPacket(snapshot.revision(), profiles));
+        return new VisualProfilesPacket(snapshot.revision(), profiles);
     }
 
     private static ProfileSnapshot publishedProfiles() {

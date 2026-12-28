@@ -9,6 +9,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -23,10 +24,12 @@ import java.util.function.Function;
 final class SharedBloomBranches {
     private static final int RADIUS = 3, WIDTH = RADIUS * 2 + 1, MAX_WOOD = 128;
     private static final ArrayDeque<BlockPos> pending = new ArrayDeque<>();
-    private static final Map<BlockPos, Owner> building = new HashMap<>();
+    private static Map<BlockPos, Owner> building = new HashMap<>();
+    private static BoundedMapDiff<BlockPos, Owner> rebakeDiff;
     private static volatile Map<BlockPos, Owner> published = Map.of();
     private static int cursor, centerX, centerZ;
-    private record Owner(Block block, VisualProfile profile) {}
+    private record Owner(Block block, VisualProfile profile, Set<ChunkPos> witness) {}
+    private record Candidate(BlockPos trunk, BranchBlock branch, VisualProfile profile) {}
 
     private SharedBloomBranches() {}
 
@@ -39,12 +42,38 @@ final class SharedBloomBranches {
         cursor = 0;
         pending.clear();
         building.clear();
+        rebakeDiff = null;
         published = Map.of();
+    }
+
+    static void invalidate(ClientLevel level, ChunkPos chunk) {
+        pending.removeIf(root -> new ChunkPos(root).equals(chunk));
+        building.values().removeIf(owner -> owner.witness.contains(chunk));
+        var remaining = new HashMap<>(published);
+        var dirty = new HashSet<SectionPos>();
+        remaining.entrySet().removeIf(entry -> {
+            if (!entry.getValue().witness.contains(chunk)) return false;
+            dirty.add(SectionPos.of(entry.getKey()));
+            return true;
+        });
+        if (dirty.isEmpty()) return;
+        published = Map.copyOf(remaining);
+        for (var section : dirty) {
+            if (level.getChunkSource().getChunkNow(section.x(),section.z()) != null)
+                Minecraft.getInstance().levelRenderer.setSectionDirty(section.x(),section.y(),section.z());
+        }
     }
 
     static void tick(ClientLevel level, Map<Block, VisualProfile> direct) {
         var player = Minecraft.getInstance().player;
         if (player == null || !ClientCalendar.enabled()) return;
+        if (rebakeDiff != null) {
+            var dirty = new HashSet<SectionPos>();
+            if (rebakeDiff.step(256, pos -> dirty.add(SectionPos.of(pos)))) rebakeDiff = null;
+            for (var section : dirty) if (level.getChunkSource().getChunkNow(section.x(), section.z()) != null)
+                Minecraft.getInstance().levelRenderer.setSectionDirty(section.x(), section.y(), section.z());
+            return;
+        }
         if (cursor == 0 && published.isEmpty() && ClientCalendar.visualProfiles().values().stream().noneMatch(SharedBloomBranches::blooming))
             return;
         if (cursor == 0) {
@@ -57,40 +86,49 @@ final class SharedBloomBranches {
             cursor++;
             var chunk = level.getChunkSource().getChunkNow(x, z);
             if (chunk != null) chunk.findBlocks(state -> state.getBlock() instanceof RootyBlock,
-                    (pos, state) -> { if (pending.size() < 64) pending.add(pos.immutable()); });
+                    (pos, state) -> {
+                        if (pending.size() < 64 && candidate(level, direct, pos, state) != null)
+                            pending.add(pos.immutable());
+                    });
         }
         int remaining = 2;
         for (int i = 0; i < 16 && remaining > 0 && !pending.isEmpty(); i++) {
             BlockPos root = pending.removeFirst();
             if (!level.hasChunkAt(root)) continue;
-            var state = level.getBlockState(root);
-            if (!(state.getBlock() instanceof RootyBlock soil)) continue;
-            BlockPos trunk = root.relative(soil.getTrunkDirection(level, root));
-            if (!level.hasChunkAt(trunk) || !(level.getBlockState(trunk).getBlock() instanceof BranchBlock branch)
-                    || direct.containsKey(branch)) continue;
-            // Never substitute the common species while a variant's update tag is still in flight.
-            var species = state.getValue(RootyBlock.IS_VARIANT)
-                    ? (level.getBlockEntity(root) instanceof SpeciesBlockEntity be ? be.getSpecies() : null)
-                    : soil.getSpecies(state, level, root);
-            if (species == null || species.getRegistryName() == null || branch.getFamily() != species.getFamily()) continue;
-            VisualProfile profile = ClientCalendar.visualProfile(species.getRegistryName());
-            if (!blooming(profile)) continue;
+            Candidate candidate = candidate(level, direct, root, level.getBlockState(root));
+            if (candidate == null) continue;
             remaining--;
-            Owner owner = new Owner(branch, profile);
-            for (BlockPos wood : connected(root, trunk, pos -> classify(level, pos, branch))) {
-                building.put(wood, owner);
-            }
+            var witness = new HashSet<ChunkPos>();
+            witness.add(new ChunkPos(root));
+            var component = connected(root,candidate.trunk(),pos -> {
+                witness.add(new ChunkPos(pos));
+                return classify(level,pos,candidate.branch());
+            });
+            var owner = new Owner(candidate.branch(),candidate.profile(),Set.copyOf(witness));
+            for (BlockPos wood : component) building.put(wood,owner);
         }
         if (cursor < WIDTH * WIDTH || !pending.isEmpty()) return;
         cursor = 0;
         Map<BlockPos, Owner> old = published;
-        published = Map.copyOf(building);
-        building.clear();
-        // A season transition may have already rebaked the native model before this sweep finished.
-        var dirty = new HashSet<SectionPos>();
-        old.forEach((pos, owner) -> { if (!owner.equals(published.get(pos))) dirty.add(SectionPos.of(pos)); });
-        published.forEach((pos, owner) -> { if (!owner.equals(old.get(pos))) dirty.add(SectionPos.of(pos)); });
-        for (var section : dirty) Minecraft.getInstance().levelRenderer.setSectionDirty(section.x(), section.y(), section.z());
+        Map<BlockPos, Owner> snapshot = java.util.Collections.unmodifiableMap(building);
+        building = new HashMap<>();
+        published = snapshot;
+        // The transferred map is detached from writers. Rebuild changed sections in bounded pieces.
+        rebakeDiff = new BoundedMapDiff<>(old, snapshot);
+    }
+
+    private static Candidate candidate(ClientLevel level, Map<Block, VisualProfile> direct, BlockPos root, BlockState state) {
+        if (!(state.getBlock() instanceof RootyBlock soil)) return null;
+        BlockPos trunk = root.relative(soil.getTrunkDirection(level, root));
+        if (!level.hasChunkAt(trunk) || !(level.getBlockState(trunk).getBlock() instanceof BranchBlock branch)
+                || direct.containsKey(branch)) return null;
+        // Never substitute the common species while a variant's update tag is still in flight.
+        var species = state.getValue(RootyBlock.IS_VARIANT)
+                ? (level.getBlockEntity(root) instanceof SpeciesBlockEntity be ? be.getSpecies() : null)
+                : soil.getSpecies(state, level, root);
+        if (species == null || species.getRegistryName() == null || branch.getFamily() != species.getFamily()) return null;
+        VisualProfile profile = ClientCalendar.visualProfile(species.getRegistryName());
+        return blooming(profile) ? new Candidate(trunk, branch, profile) : null;
     }
 
     private static boolean blooming(VisualProfile profile) {

@@ -15,11 +15,13 @@ import net.minecraftforge.registries.ForgeRegistries;
 /** Remove vine attachments lost with a seasonal leaf, not all vines near the tree. */
 final class CanopyVines {
     private static final Direction[] SIDES = {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST};
-    // The pinned addon generates at most 20 vanilla segments. Leave unusually long
-    // player-grown columns to native behavior rather than scanning them unboundedly.
-    private static final int MAX_COLUMN = 26;
+    // The pinned addon generates at most 20 vanilla segments. Longer player-grown
+    // columns keep the leaf attachment if a complete bounded plan cannot be made.
 
     record Edit(BlockPos pos, BlockState state) {}
+    record Plan(List<Edit> edits, boolean complete) {
+        private static Plan incomplete() { return new Plan(List.of(), false); }
+    }
 
     private CanopyVines() {}
 
@@ -52,51 +54,77 @@ final class CanopyVines {
 
     /** Plan before removing the leaf; null reads are unknown and never count as air. */
     static List<Edit> plan(ResourceLocation species, BlockPos leaf, Function<BlockPos, BlockState> read) {
-        return plan(species, leaf, read, state -> ForgeRegistries.BLOCKS.getKey(state.getBlock()));
+        return detailedPlan(species, leaf, read).edits();
     }
 
     static List<Edit> plan(ResourceLocation species, BlockPos leaf, Function<BlockPos, BlockState> read,
                            Function<BlockState, ResourceLocation> blockId) {
+        return detailedPlan(species, leaf, read, blockId).edits();
+    }
+
+    static Plan detailedPlan(ResourceLocation species, BlockPos leaf, Function<BlockPos, BlockState> read) {
+        return detailedPlan(species, leaf, read, state -> ForgeRegistries.BLOCKS.getKey(state.getBlock()));
+    }
+
+    static Plan detailedPlan(ResourceLocation species, BlockPos leaf, Function<BlockPos, BlockState> read,
+                             Function<BlockState, ResourceLocation> blockId) {
         List<Edit> edits = new ArrayList<>();
+        var staged = new java.util.HashMap<BlockPos, BlockState>();
+        staged.put(leaf, Blocks.AIR.defaultBlockState());
+        Function<BlockPos, BlockState> plannedRead = pos -> staged.containsKey(pos) ? staged.get(pos) : read.apply(pos);
         BlockPos below = leaf.below();
         BlockState first = read.apply(below);
-        if (first != null && first.is(Blocks.VINE) && first.getValue(VineBlock.UP)) {
-            edits.add(new Edit(below, withoutFace(first, Direction.UP)));
-        } else if (first != null && hasHangingVines(species) && hangingBlock(species, blockId.apply(first))) {
-            List<Edit> column = new ArrayList<>();
-            BlockPos pos = below;
-            BlockState state = first;
-            while (state != null && hangingBlock(species, blockId.apply(state)) && column.size() <= MAX_COLUMN) {
-                column.add(new Edit(pos, Blocks.AIR.defaultBlockState()));
-                pos = pos.below();
-                state = read.apply(pos);
-            }
-            if (state != null && column.size() <= MAX_COLUMN) edits.addAll(column);
+        if (first == null) return Plan.incomplete();
+        if (first.is(Blocks.VINE) && first.getValue(VineBlock.UP)) {
+            BlockState next = withoutFace(first, Direction.UP);
+            edits.add(new Edit(below, next));
+            staged.put(below, next);
+        } else if (hasHangingVines(species) && hangingBlock(species, blockId.apply(first))) {
+            var column = VineColumn.<Edit>walk(depth -> {
+                BlockPos pos = below.below(depth);
+                BlockState state = depth == 0 ? first : read.apply(pos);
+                if (state == null) return new VineColumn.Step<>(VineColumn.Admission.UNKNOWN, null);
+                if (!hangingBlock(species, blockId.apply(state))) return new VineColumn.Step<>(VineColumn.Admission.END, null);
+                return new VineColumn.Step<>(VineColumn.Admission.EDIT, new Edit(pos, Blocks.AIR.defaultBlockState()));
+            });
+            if (!column.complete()) return Plan.incomplete();
+            edits.addAll(column.edits());
+            column.edits().forEach(edit -> staged.put(edit.pos(), edit.state()));
         }
         for (Direction side : SIDES) {
             BlockPos pos = leaf.relative(side);
             Direction face = side.getOpposite();
-            BlockState state = read.apply(pos);
+            BlockState state = plannedRead.apply(pos);
+            if (state == null) return Plan.incomplete();
             if (!hasFace(state, face)) continue;
-            BlockState above = read.apply(pos.above());
-            if (above == null || hasFace(above, face)) continue;
+            BlockState above = plannedRead.apply(pos.above());
+            if (above == null) return Plan.incomplete();
+            if (hasFace(above, face)) continue;
             // The first cell loses the leaf-facing side. Descendants only lose the
             // inherited side if they have no separate block next to that face.
-            List<Edit> column = new ArrayList<>();
-            do {
-                column.add(new Edit(pos, withoutFace(state, face)));
-                pos = pos.below();
-                state = read.apply(pos);
-                if (!hasFace(state, face)) break;
-                BlockState otherSupport = read.apply(pos.relative(face));
-                // Preserve potential alternate anchors (including neighboring foliage)
-                // without querying arbitrary modded shapes. A vine beside it cannot
-                // support a face; vanilla inherits faces only down the same column.
-                if (otherSupport == null || (!otherSupport.isAir() && !otherSupport.is(Blocks.VINE))) break;
-            } while (column.size() <= MAX_COLUMN);
-            if (column.size() <= MAX_COLUMN) edits.addAll(column);
+            var column = VineColumn.<Edit>walk(depth -> {
+                BlockPos cell = pos.below(depth);
+                BlockState vine = depth == 0 ? state : plannedRead.apply(cell);
+                if (vine == null) return new VineColumn.Step<>(VineColumn.Admission.UNKNOWN, null);
+                if (!hasFace(vine, face)) return new VineColumn.Step<>(VineColumn.Admission.END, null);
+                if (depth > 0) {
+                    BlockPos supportPos = cell.relative(face);
+                    BlockState support = plannedRead.apply(supportPos);
+                    if (support == null || support.getBlock().hasDynamicShape())
+                        return new VineColumn.Step<>(VineColumn.Admission.UNKNOWN, null);
+                    try {
+                        if (net.minecraft.world.level.block.MultifaceBlock.canAttachTo(
+                                net.minecraft.world.level.EmptyBlockGetter.INSTANCE, face, supportPos, support))
+                            return new VineColumn.Step<>(VineColumn.Admission.END, null);
+                    } catch (RuntimeException unsafeShape) { return new VineColumn.Step<>(VineColumn.Admission.UNKNOWN, null); }
+                }
+                return new VineColumn.Step<>(VineColumn.Admission.EDIT, new Edit(cell, withoutFace(vine, face)));
+            });
+            if (!column.complete()) return Plan.incomplete();
+            edits.addAll(column.edits());
+            column.edits().forEach(edit -> staged.put(edit.pos(), edit.state()));
         }
-        return edits;
+        return new Plan(List.copyOf(edits), true);
     }
 
     private static boolean hasFace(BlockState state, Direction face) {

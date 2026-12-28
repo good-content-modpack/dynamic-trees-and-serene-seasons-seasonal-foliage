@@ -59,6 +59,6 @@ if __name__ == '__main__':
     result = metadata()
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(result)
+        args.output.write_bytes(result.encode('utf-8'))
     else:
         print(result, end='')

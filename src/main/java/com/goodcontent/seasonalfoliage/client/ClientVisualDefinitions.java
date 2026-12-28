@@ -20,7 +20,7 @@ public final class ClientVisualDefinitions {
 
     private ClientVisualDefinitions() {}
 
-    public static Map<String, Definition> reload(ResourceManager manager) {
+    public static Map<String, Definition> read(ResourceManager manager) {
         Resource resource = manager.getResource(CATALOGUE).orElseThrow(() ->
                 new IllegalStateException("Missing installed seasonal visual catalogue " + CATALOGUE));
         try (Reader reader = resource.openAsReader()) {
@@ -43,11 +43,11 @@ public final class ClientVisualDefinitions {
                 ResourceLocation catkins = nullableId(value, "branchCatkins");
                 if ((branches != null && petals == null) || (catkins != null && (branches != null || petals != null))
                         || ((sparse == null) != (full == null))
-                        || (sparse != null && !(sparseUntil > 0 && sparseUntil < fullFrom && fullFrom < 1)))
+                        || !validThresholds(sparseUntil, fullFrom))
                     throw new IllegalArgumentException("Invalid bloom transition for visual family " + family);
                 byFamily.put(family, new Definition(family, green, autumn, sparse, full,
                         catkins != null ? catkins : branches, petals, sparseUntil, fullFrom,
-                        nullableId(value, "winterLeaves"), value.has("trunkFlowers") && value.get("trunkFlowers").getAsBoolean()));
+                        nullableId(value, "winterLeaves"), optionalBoolean(value, "trunkFlowers")));
             }
             JsonObject visuals = object(root, "visuals");
             Map<String, Definition> next = new LinkedHashMap<>();
@@ -77,30 +77,66 @@ public final class ClientVisualDefinitions {
                     requireTexture(manager, definition.petalSprite());
                 }
             }
-            definitions = Map.copyOf(next);
-            return definitions;
+            return Map.copyOf(next);
         } catch (IOException | RuntimeException exception) {
             throw new IllegalStateException("Unable to load seasonal client visual catalogue", exception);
         }
     }
 
     public static Map<String, Definition> current() { return definitions; }
+    static void publish(Map<String, Definition> next) { definitions = Map.copyOf(next); }
 
     private static void requireModel(ResourceManager manager, ResourceLocation model) throws IOException {
+        Map<String, String> textures = new LinkedHashMap<>();
+        loadTextures(manager, model, textures, new java.util.HashSet<>());
+        if (textures.isEmpty()) throw new IllegalStateException("Seasonal model has no textures: " + model);
+        for (String slot : textures.keySet()) requireTexture(manager, resolveTexture(textures, slot));
+    }
+
+    private static void loadTextures(ResourceManager manager, ResourceLocation model, Map<String, String> textures,
+                                     java.util.Set<ResourceLocation> seen) throws IOException {
+        if (!seen.add(model) || seen.size() > 64) throw new IllegalStateException("Invalid seasonal model parent chain: " + model);
         ResourceLocation file = new ResourceLocation(model.getNamespace(), "models/" + model.getPath() + ".json");
         Resource resource = manager.getResource(file).orElseThrow(() ->
                 new IllegalStateException("Missing installed seasonal model asset " + file));
         try (Reader reader = resource.openAsReader()) {
-            JsonElement parsed = JsonParser.parseReader(reader);
-            if (!parsed.isJsonObject() || !parsed.getAsJsonObject().has("textures"))
-                throw new IllegalStateException("Seasonal model has no textures object: " + file);
-            JsonObject textures = parsed.getAsJsonObject().getAsJsonObject("textures");
-            for (Map.Entry<String, JsonElement> texture : textures.entrySet()) {
-                if (!texture.getValue().isJsonPrimitive() || !texture.getValue().getAsJsonPrimitive().isString())
-                    throw new IllegalStateException("Invalid texture reference in " + file + ": " + texture.getKey());
-                requireTexture(manager, id(texture.getValue().getAsString()));
+            JsonObject parsed = JsonParser.parseReader(reader).getAsJsonObject();
+            if (parsed.has("parent")) {
+                ResourceLocation parent = id(string(parsed, "parent"));
+                // Vanilla provides these roots directly rather than as pack JSON.
+                if (!parent.toString().equals("minecraft:builtin/generated")
+                        && !parent.toString().equals("minecraft:builtin/entity")) {
+                    loadTextures(manager, parent, textures, seen);
+                }
+            }
+            if (parsed.has("textures")) {
+                JsonObject slots = object(parsed, "textures");
+                for (String slot : slots.keySet()) textures.put(slot, string(slots, slot));
             }
         }
+    }
+
+    static ResourceLocation resolveTexture(Map<String, String> textures, String slot) {
+        var seen = new java.util.HashSet<String>();
+        while (seen.add(slot)) {
+            String value = textures.get(slot);
+            if (value == null) throw new IllegalStateException("Unresolved seasonal model texture slot #" + slot);
+            if (!value.startsWith("#")) return id(value);
+            slot = value.substring(1);
+        }
+        throw new IllegalStateException("Cyclic seasonal model texture slot #" + slot);
+    }
+
+    static boolean validThresholds(double sparseUntil, double fullFrom) {
+        return sparseUntil > 0 && sparseUntil < fullFrom && fullFrom < 1;
+    }
+
+    static boolean optionalBoolean(JsonObject object, String field) {
+        JsonElement value = object.get(field);
+        if (value == null) return false;
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean())
+            throw new IllegalArgumentException(field + " must be boolean");
+        return value.getAsBoolean();
     }
 
     private static void requireTexture(ResourceManager manager, ResourceLocation sprite) {

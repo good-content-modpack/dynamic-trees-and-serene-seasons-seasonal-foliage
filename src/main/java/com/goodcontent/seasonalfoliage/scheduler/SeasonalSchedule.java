@@ -21,7 +21,7 @@ public final class SeasonalSchedule {
     public static double quantile(int rank, int count, double jitter) {
         if (count <= 0 || rank < 0 || rank >= count || !Double.isFinite(jitter)
                 || jitter < 0 || jitter >= 1) throw new IllegalArgumentException("Invalid rank quantile");
-        return (rank + jitter) / count;
+        return Math.min((rank + jitter) / count, Math.nextDown((rank + 1.0) / count));
     }
 
     public static double deadline(double start, double duration, int rank, int count, double jitter) {

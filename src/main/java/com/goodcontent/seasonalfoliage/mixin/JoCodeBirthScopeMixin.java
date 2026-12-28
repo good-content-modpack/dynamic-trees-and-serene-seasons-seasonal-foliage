@@ -1,22 +1,21 @@
 package com.goodcontent.seasonalfoliage.mixin;
 
 import com.goodcontent.seasonalfoliage.runtime.GeneratedTreeWrites;
+import com.ferreusveritas.dynamictrees.tree.species.MangroveSpecies;
+import com.ferreusveritas.dynamictrees.tree.species.Species;
 import com.ferreusveritas.dynamictrees.worldgen.GenerationContext;
 import com.ferreusveritas.dynamictrees.worldgen.JoCode;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.Redirect;
 
-/** DT posts SpeciesPostGenerationEvent inside this scope after leaf aging and post-generation features. */
-@Mixin(JoCode.class)
+/** Wrap the pinned native worldgen calls (including mangrove root generation) before publication. */
+@Mixin(value = {Species.class,MangroveSpecies.class}, remap = false)
 public abstract class JoCodeBirthScopeMixin {
-    @Inject(method = "generate", at = @At("HEAD"), remap = false)
-    private void seasonal$begin(GenerationContext context, CallbackInfo ci) {
-        GeneratedTreeWrites.begin(context);
-    }
-    @Inject(method = "generate", at = @At("RETURN"), remap = false)
-    private void seasonal$end(GenerationContext context, CallbackInfo ci) {
-        GeneratedTreeWrites.end();
+    @Redirect(method = "generate(Lcom/ferreusveritas/dynamictrees/worldgen/GenerationContext;)Z",
+            at = @At(value = "INVOKE", target = "Lcom/ferreusveritas/dynamictrees/worldgen/JoCode;generate(Lcom/ferreusveritas/dynamictrees/worldgen/GenerationContext;)V"),
+            require = 1)
+    private void seasonal$generate(JoCode code, GenerationContext context) {
+        GeneratedTreeWrites.generate(code,context);
     }
 }

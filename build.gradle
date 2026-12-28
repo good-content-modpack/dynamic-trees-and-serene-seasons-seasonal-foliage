@@ -84,6 +84,7 @@ minecraft {
             property 'seasonal_foliage.persistence', 'true'
             property 'seasonal_foliage.persistenceStage', persistenceStage
             property 'seasonal_foliage.persistenceMode', persistenceMode
+            property 'seasonal_foliage.persistenceParent', file('evidence/persistence').absolutePath
             mods { seasonal_foliage { source sourceSets.persistenceFixture } }
         }
         gameTestServer {
@@ -163,10 +164,16 @@ tasks.register('stageRuntimeJar', Copy) {
 }
 assemble.dependsOn 'stageRuntimeJar'
 
+def claimEvidenceDirectory = { File directory ->
+    if (directory.absoluteFile != directory.canonicalFile)
+        throw new GradleException('Redirected evidence path: ' + directory)
+    def attributes = new java.nio.file.attribute.FileAttribute[0]
+    java.nio.file.Files.createDirectories(directory.toPath().parent, attributes)
+    java.nio.file.Files.createDirectory(directory.toPath(), attributes)
+}
 tasks.register('prepareNativeAttempt') {
     doLast {
-        if (attemptDir.exists()) throw new GradleException("Refusing to reuse native attempt: ${attemptDir}")
-        attemptDir.mkdirs()
+        claimEvidenceDirectory(attemptDir)
         copy { from 'src/nativeFixture/fixture'; into attemptDir }
         new File(attemptDir, 'server.properties').text = 'level-seed=8675309\nlevel-type=minecraft:flat\ngenerate-structures=false\nmax-tick-time=120000\nview-distance=6\nsimulation-distance=6\n' 
         copy {
@@ -178,12 +185,11 @@ tasks.register('prepareNativeAttempt') {
 tasks.matching { it.name.startsWith('prepareRunGameTestServer') }.configureEach { dependsOn 'prepareNativeAttempt' }
 tasks.register('prepareVisualAttempt') {
     doLast {
-        if (visualDir.exists()) throw new GradleException("Refusing to reuse visual attempt: ${visualDir}")
         def seedId = providers.gradleProperty('visualSeedAttempt').getOrElse('')
         if (!(seedId ==~ /[A-Za-z0-9_-]{1,80}/)) throw new GradleException('Provide visualSeedAttempt from a stopped isolated native run')
         def seedWorld = file("evidence/native/${seedId}/world")
         if (!new File(seedWorld, 'level.dat').isFile()) throw new GradleException('Missing isolated native seed world')
-        visualDir.mkdirs()
+        claimEvidenceDirectory(visualDir)
         // Copy only world settings, never old fixture chunks or seasonal records.
         copy { from seedWorld; into new File(visualDir, 'saves/seasonal_visual_fixture'); include 'level.dat' }
         copy { from 'src/nativeFixture/fixture'; into visualDir }
@@ -209,8 +215,7 @@ tasks.matching { it.name.startsWith('prepareRunVisualClient') }.configureEach { 
 tasks.register('preparePersistenceAttempt') {
     doLast {
         if (persistenceStage == 'write') {
-            if (persistenceDir.exists()) throw new GradleException("Refusing existing persistence attempt: ${persistenceDir}")
-            persistenceDir.mkdirs()
+            claimEvidenceDirectory(persistenceDir)
             copy { from 'src/nativeFixture/fixture'; into persistenceDir }
             new File(persistenceDir, 'eula.txt').text = 'eula=true\n'
             new File(persistenceDir, 'server.properties').text = 'level-seed=8675309\nlevel-type=minecraft:flat\ngenerate-structures=false\nmax-tick-time=120000\nview-distance=6\nsimulation-distance=6\nserver-ip=127.0.0.1\nserver-port=0\nonline-mode=false\n'

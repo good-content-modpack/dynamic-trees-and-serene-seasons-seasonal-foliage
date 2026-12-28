@@ -78,8 +78,11 @@ public final class SeasonalTreesVisualHarness {
     private static int initialRebakedChunkCount;
     private static List<Integer> qualifiedNativeLeafCounts = List.of();
     private static int initialBirch, initialCherry;
-    private static volatile Probe latestProbe;
-    private static volatile ClientLeafCounts latestClientLeafCounts;
+    private static volatile TaggedProbe latestProbe;
+    private static TaggedProbe countedProbe;
+    private static ClientLeafCounts latestClientLeafCounts;
+    private static int lastClientProbeTick, refreshDrainTicks;
+    private static volatile Throwable serverFailure;
     private static volatile ServerLightSnapshot latestServerLightSnapshot;
     private static volatile boolean probePending;
     private static UUID playerId;
@@ -93,6 +96,7 @@ public final class SeasonalTreesVisualHarness {
                 || !Boolean.getBoolean("seasonal_foliage.visualHarness")) return;
         Minecraft minecraft = Minecraft.getInstance();
         requireIsolatedDirectory(minecraft);
+        if (serverFailure != null) throw new IllegalStateException("Seasonal visual server worker failed", serverFailure);
 
         if (minecraft.level == null || minecraft.player == null) {
             startupTicks++;
@@ -117,7 +121,8 @@ public final class SeasonalTreesVisualHarness {
             playerId = minecraft.player.getUUID();
             minecraft.options.hideGui = true;
             minecraft.options.cloudStatus().set(CloudStatus.OFF);
-            minecraft.getSingleplayerServer().execute(() -> prepare(minecraft, playerId));
+            requireFreshPath(minecraft.gameDirectory.toPath().resolve("seasonal-visual-complete.json"));
+            onServer(minecraft, () -> prepare(minecraft, playerId));
             return;
         }
         if (!advanceNativeQualification(minecraft)) return;
@@ -132,30 +137,54 @@ public final class SeasonalTreesVisualHarness {
             sceneTicks = 0;
             latestProbe = null;
             Scene scene = SCENES.get(sceneIndex);
-            minecraft.getSingleplayerServer().execute(() -> {
+            countedProbe = null;
+            latestClientLeafCounts = null;
+            onServer(minecraft, () -> {
                 setPhase(minecraft.getSingleplayerServer().overworld(), scene.phase());
                 setCamera(minecraft.getSingleplayerServer().overworld(), minecraft, scene.closeup());
             });
             return;
         }
         sceneTicks++;
-        if (sceneTicks % 20 == 0 && !probePending) {
-            probePending = true;
-            minecraft.getSingleplayerServer().execute(() -> {
-                latestProbe = probe(minecraft.getSingleplayerServer().overworld());
-                probePending = false;
-            });
-        }
-        if (latestProbe != null) latestClientLeafCounts = probeClientLeaves(minecraft.level);
         if (sceneTicks > 1500)
             throw new IllegalStateException("Native seasonal visual scene timed out: " +
                     SCENES.get(sceneIndex).file() + " probe=" + latestProbe);
-        if (capturePending || sceneTicks < 80 || !ready(latestProbe)) return;
+        if (capturePending) return;
+        if (sceneTicks % 20 == 0 && !probePending) {
+            int requested = sceneIndex;
+            probePending = true;
+            onServer(minecraft, () -> {
+                try { latestProbe = new TaggedProbe(requested, probe(minecraft.getSingleplayerServer().overworld())); }
+                finally { probePending = false; }
+            });
+        }
+        TaggedProbe tagged = latestProbe;
+        if (tagged == null || tagged.scene() != sceneIndex || sceneTicks < 80) return;
+        if (countedProbe != tagged || sceneTicks - lastClientProbeTick >= 5 && !countsMatch(tagged.probe(), latestClientLeafCounts)) {
+            countedProbe = tagged;
+            latestClientLeafCounts = probeClientLeaves(minecraft.level);
+            lastClientProbeTick = sceneTicks;
+        }
+        if (!ready(tagged.probe(), latestClientLeafCounts)) return;
 
-        capturePending = true;
         String file = SCENES.get(sceneIndex).file();
+        requireFreshPath(minecraft.gameDirectory.toPath().resolve("screenshots").resolve(file));
+        var witness = new Capture(sceneIndex, tagged.probe(), latestClientLeafCounts);
+        capturePending = true;
         Screenshot.grab(minecraft.gameDirectory, file, minecraft.getMainRenderTarget(), message ->
-                minecraft.execute(() -> finishCapture(minecraft, file, message)));
+                minecraft.execute(() -> finishCapture(minecraft, witness, message)));
+    }
+
+    private static void onServer(Minecraft minecraft, Runnable work) {
+        minecraft.getSingleplayerServer().execute(() -> {
+            try { work.run(); }
+            catch (RuntimeException | LinkageError failure) { serverFailure = failure; }
+        });
+    }
+
+    private static void requireFreshPath(Path path) {
+        if (Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new IllegalStateException("Refusing prior visual evidence: " + path);
     }
 
     /** Waits for client sky light, then rebuilds only loaded tree chunks within the Y180 fixture band. */
@@ -167,17 +196,18 @@ public final class SeasonalTreesVisualHarness {
             ClientLightSnapshot clientLight = inspectClientLight(level);
             if (lightWaitTicks - lastServerLightProbeTick >= 20) {
                 lastServerLightProbeTick = lightWaitTicks;
-                minecraft.getSingleplayerServer().execute(() -> latestServerLightSnapshot =
+                onServer(minecraft, () -> latestServerLightSnapshot =
                         inspectServerLight(minecraft.getSingleplayerServer().overworld()));
             }
             ServerLightSnapshot serverLight = latestServerLightSnapshot;
-            int[] samples = clientLight.airSky().stream().mapToInt(Integer::intValue).toArray();
-            if (samples[0] >= 14 && samples[1] >= 14 && samples[2] >= 14) stableLightTicks++;
+            boolean matchingLight = serverLight != null && serverLight.ready()
+                    && clientLight.airSky().equals(serverLight.airSky())
+                    && clientLight.canopyFaceSky().equals(serverLight.canopyFaceSky());
+            if (matchingLight) stableLightTicks++;
             else stableLightTicks = 0;
-            if (serverLight != null && serverLight.ready() && !lightRefreshRequested
-                    && (samples[0] < 14 || samples[1] < 14 || samples[2] < 14)) {
+            if (serverLight != null && serverLight.ready() && !lightRefreshRequested && !matchingLight) {
                 lightRefreshRequested = true;
-                minecraft.getSingleplayerServer().execute(() -> {
+                onServer(minecraft, () -> {
                     ServerLevel serverLevel = minecraft.getSingleplayerServer().overworld();
                     ServerPlayer player = minecraft.getSingleplayerServer().getPlayerList().getPlayer(playerId);
                     if (player == null) throw new IllegalStateException("Visual harness light-refresh player missing");
@@ -214,7 +244,11 @@ public final class SeasonalTreesVisualHarness {
                     + " client=" + clientLight + " resentPackets=" + lightRefreshPacketCount
                     + " boundedChunks=" + initialRebakedChunkCount);
         }
-        if (ClientCalendar.pendingSectionRefreshes() > 0) return false;
+        if (ClientCalendar.pendingSectionRefreshes() > 0) {
+            if (++refreshDrainTicks > 300) throw new IllegalStateException("Initial rebake did not drain: pending="
+                    + ClientCalendar.pendingSectionRefreshes() + " chunks=" + initialRebakedChunkCount);
+            return false;
+        }
         if (++rebakeWaitTicks < 60) return false;
         initialLightingReady = true;
         System.out.println("SEASONAL_VISUAL_HARNESS bounded initial chunk rebake settled");
@@ -244,7 +278,8 @@ public final class SeasonalTreesVisualHarness {
         List<Integer> airSky = sampleSky(level, airLightSamples());
         List<Integer> faceSky = sampleSky(level, faceLightSamples());
         boolean ready = chunks.size() > 0 && lightCorrect.stream().allMatch(Boolean::booleanValue)
-                && airSky.stream().allMatch(value -> value >= 14);
+                && airSky.stream().allMatch(value -> value >= 14)
+                && faceSky.stream().allMatch(value -> value >= 8);
         return new ServerLightSnapshot(airSky, faceSky, lightCorrect, ready);
     }
 
@@ -310,17 +345,16 @@ public final class SeasonalTreesVisualHarness {
     /** Mirrors the proven native-fixture hydration/survival sweep before seasonal baseline capture. */
     private static boolean advanceNativeQualification(Minecraft minecraft) {
         if (nativeQualificationComplete) return true;
-        if (qualificationSweepPending) return false;
         qualificationClientTicks++;
         if (qualificationClientTicks > 1200)
             throw new IllegalStateException("Timed out qualifying native visual baselines: sweeps="
                     + qualificationSweepCount + " pending=" + qualificationSweepPending);
-        if (qualificationClientTicks % 5 != 0) return false;
+        if (qualificationSweepPending || qualificationClientTicks % 5 != 0) return false;
         if (qualificationSweepCount >= 8)
             throw new IllegalStateException("Native qualification did not finalize");
         int settleTick = new int[]{5, 10, 15, 20, 25, 30, 35, 38}[qualificationSweepCount];
         qualificationSweepPending = true;
-        minecraft.getSingleplayerServer().execute(() -> {
+        onServer(minecraft, () -> {
             ServerLevel level = minecraft.getSingleplayerServer().overworld();
             for (BlockPos root : List.of(BIRCH, CHERRY, SPRUCE)) {
                 level.random.setSeed(8675309L + settleTick * 31L + root.asLong());
@@ -382,7 +416,7 @@ public final class SeasonalTreesVisualHarness {
     private static boolean orchardReady(Minecraft mc) {
         if (orchardCaptured) return true;
         if (++orchardTicks == 1) {
-            mc.getSingleplayerServer().execute(() -> {
+            onServer(mc, () -> {
                 var level = mc.getSingleplayerServer().overworld();
                 setPhase(level, 1.95);
                 // The pilot's floating platform is one block below the root. DT's air-soil
@@ -426,10 +460,13 @@ public final class SeasonalTreesVisualHarness {
         }
         if (fruit == 0 || nativeWood == 0) return false;
         System.out.println("SEASONAL_VISUAL_HARNESS shared hawberry=" + fruit + " nativeSpruce=" + nativeWood);
+        Path orchardScreenshot = mc.gameDirectory.toPath().resolve("screenshots/08-hawberry-spruce.png");
+        requireFreshPath(orchardScreenshot);
         capturePending = true;
         Screenshot.grab(mc.gameDirectory, "08-hawberry-spruce.png", mc.getMainRenderTarget(), message ->
                 mc.execute(() -> {
-                    if (!Files.isRegularFile(mc.gameDirectory.toPath().resolve("screenshots/08-hawberry-spruce.png")))
+                    if (!capturePending || orchardCaptured || orchardTicks > 600 || serverFailure != null) return;
+                    if (!Files.isRegularFile(orchardScreenshot, java.nio.file.LinkOption.NOFOLLOW_LINKS))
                         throw new IllegalStateException("Orchard screenshot failed: " + message.getString());
                     orchardCaptured = true;
                     writeCompletion(mc.gameDirectory.toPath());
@@ -502,12 +539,14 @@ public final class SeasonalTreesVisualHarness {
         return count;
     }
 
-    private static boolean ready(Probe probe) {
-        ClientLeafCounts client = latestClientLeafCounts;
-        if (probe == null || client == null) return false;
-        if (!clientMatchesServer(client.birch(), probe.birch())
-                || !clientMatchesServer(client.cherry(), probe.cherry())
-                || !clientMatchesServer(client.spruce(), probe.spruce())) return false;
+    private static boolean countsMatch(Probe probe, ClientLeafCounts client) {
+        return client != null && clientMatchesServer(client.birch(), probe.birch())
+                && clientMatchesServer(client.cherry(), probe.cherry())
+                && clientMatchesServer(client.spruce(), probe.spruce());
+    }
+
+    private static boolean ready(Probe probe, ClientLeafCounts client) {
+        if (!countsMatch(probe, client)) return false;
         switch (SCENES.get(sceneIndex).stage()) {
             case SUMMER -> {
                 if (probe.birch() < 20 || probe.cherry() < 20 || probe.spruce() < 20) return false;
@@ -518,14 +557,18 @@ public final class SeasonalTreesVisualHarness {
                 return ClientCalendar.enabled()
                         && ClientCalendar.visualStage(CHERRY_ID) == ClientCalendar.VisualStage.GREEN;
             }
-            case AUTUMN -> { return probe.birch() < initialBirch && probe.cherry() < initialCherry; }
+            case AUTUMN -> {
+                return probe.birch() > 0 && probe.birch() < initialBirch && probe.cherry() > 0 && probe.cherry() < initialCherry
+                        && ClientCalendar.visualStage(CHERRY_ID) == ClientCalendar.VisualStage.AUTUMN
+                        && ClientCalendar.visualStage(new ResourceLocation("dynamictrees", "birch")) == ClientCalendar.VisualStage.AUTUMN;
+            }
             case WINTER -> { return probe.birch() == 0 && probe.cherry() == 0 && probe.spruce() >= 20; }
             case BLOOM -> {
                 return probe.birch() > 0 && probe.cherry() == 0
                         && ClientCalendar.enabled()
                         && (ClientCalendar.visualStage(CHERRY_ID) == ClientCalendar.VisualStage.SPARSE_BLOOM
                             || ClientCalendar.visualStage(CHERRY_ID) == ClientCalendar.VisualStage.FULL_BLOOM)
-                        && probe.branchComplete() && probe.sampleBranch() != 0
+                        && probe.trunkPresent() && probe.sampleBranch() != 0
                         && ClientCalendar.ownsBranch(BlockPos.of(probe.sampleBranch()));
             }
             case LEAFOUT -> {
@@ -542,24 +585,26 @@ public final class SeasonalTreesVisualHarness {
         return Math.abs(client - server) <= allowedDifference;
     }
 
-    private static void finishCapture(Minecraft minecraft, String file, Component message) {
+    private static void finishCapture(Minecraft minecraft, Capture witness, Component message) {
+        if (serverFailure != null || !capturePending || witness.scene() != sceneIndex || sceneTicks > 1500) return;
+        String file = SCENES.get(sceneIndex).file();
         Path screenshot = minecraft.gameDirectory.toPath().resolve("screenshots").resolve(file);
-        if (!Files.isRegularFile(screenshot))
+        if (!Files.isRegularFile(screenshot, java.nio.file.LinkOption.NOFOLLOW_LINKS))
             throw new IllegalStateException("Native visual screenshot failed: " + file + " (" + message.getString() + ")");
         Map<String, Object> receipt = new LinkedHashMap<>();
         receipt.put("file", file);
         receipt.put("phase", SCENES.get(sceneIndex).phase());
         receipt.put("camera", SCENES.get(sceneIndex).closeup() ? "cherry-closeup" : "three-tree-overview");
-        receipt.put("birchLeaves", latestProbe.birch());
-        receipt.put("cherryLeaves", latestProbe.cherry());
-        receipt.put("spruceLeaves", latestProbe.spruce());
-        receipt.put("clientBirchLeaves", latestClientLeafCounts.birch());
-        receipt.put("clientCherryLeaves", latestClientLeafCounts.cherry());
-        receipt.put("clientSpruceLeaves", latestClientLeafCounts.spruce());
-        receipt.put("branchSnapshotComplete", latestProbe.branchComplete());
+        receipt.put("birchLeaves", witness.probe().birch());
+        receipt.put("cherryLeaves", witness.probe().cherry());
+        receipt.put("spruceLeaves", witness.probe().spruce());
+        receipt.put("clientBirchLeaves", witness.client().birch());
+        receipt.put("clientCherryLeaves", witness.client().cherry());
+        receipt.put("clientSpruceLeaves", witness.client().spruce());
+        receipt.put("sampledCherryTrunkPresent", witness.probe().trunkPresent());
         receipt.put("initialSkySamples", INITIAL_SKY_SAMPLES);
         CAPTURE_RECEIPTS.add(receipt);
-        System.out.println("SEASONAL_VISUAL_HARNESS captured " + file + " " + latestProbe);
+        System.out.println("SEASONAL_VISUAL_HARNESS captured " + file + " " + witness.probe());
         sceneIndex++;
         sceneTicks = 0;
         phaseRequested = false;
@@ -587,7 +632,7 @@ public final class SeasonalTreesVisualHarness {
                     "qualifiedLeafCounts", qualifiedNativeLeafCounts));
             metadata.put("captures", CAPTURE_RECEIPTS);
             Files.writeString(directory.resolve("seasonal-visual-complete.json"),
-                    new GsonBuilder().setPrettyPrinting().create().toJson(metadata) + "\n");
+                    new GsonBuilder().setPrettyPrinting().create().toJson(metadata) + "\n", java.nio.file.StandardOpenOption.CREATE_NEW);
         } catch (Exception exception) {
             throw new IllegalStateException("Unable to write native visual completion receipt", exception);
         }
@@ -599,6 +644,8 @@ public final class SeasonalTreesVisualHarness {
     private record ClientLightSnapshot(List<Integer> airSky, List<Integer> canopyFaceSky) {}
     private record ServerLightSnapshot(List<Integer> airSky, List<Integer> canopyFaceSky,
                                        List<Boolean> chunksLightCorrect, boolean ready) {}
-    private record Probe(int birch, int cherry, int spruce, boolean branchComplete,
+    private record TaggedProbe(int scene, Probe probe) {}
+    private record Capture(int scene, Probe probe, ClientLeafCounts client) {}
+    private record Probe(int birch, int cherry, int spruce, boolean trunkPresent,
                          long sampleBranch, String birchRuntime, String cherryRuntime) {}
 }

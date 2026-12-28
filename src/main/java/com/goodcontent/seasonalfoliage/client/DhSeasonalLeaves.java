@@ -31,7 +31,7 @@ public final class DhSeasonalLeaves {
 
     static void tick(ClientLevel level, ResourceLocation dimension, boolean enabled, double phase,
                      Map<ResourceLocation, VisualProfile> profiles) {
-        if (!Support.PINNED) return;
+        if (!com.goodcontent.seasonalfoliage.mixin.SeasonalMixinGate.dhEnabled() || !Support.PINNED) return;
         if (level == null) {
             hidden = Set.of();
             lastProfiles = Map.of();
@@ -84,7 +84,7 @@ public final class DhSeasonalLeaves {
     // Keep DH linkage out of the normal calendar path when the optional mod is absent.
     private static final class Support {
         static final boolean PINNED = ModList.get().getModContainerById("distanthorizons")
-                .map(mod -> mod.getModInfo().getVersion().toString().equals("3.4.1")).orElse(false);
+                .map(mod -> mod.getModInfo().getVersion().toString().equals(com.goodcontent.seasonalfoliage.mixin.SeasonalMixinGate.DH_VERSION)).orElse(false);
 
         static boolean reload() {
             var proxy = DhApi.Delayed.renderProxy;

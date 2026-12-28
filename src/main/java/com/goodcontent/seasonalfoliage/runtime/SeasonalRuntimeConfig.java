@@ -16,8 +16,8 @@ public final class SeasonalRuntimeConfig {
     static {
         ForgeConfigSpec.Builder builder = new ForgeConfigSpec.Builder();
         builder.comment("Global seasonal work per server tick, shared across dimensions and roots").push("work");
-        MUTATIONS = builder.comment("Maximum seasonal block mutation attempts per server tick")
-                .defineInRange("maxMutations", DEFAULT_MUTATIONS, 1, 4096);
+        MUTATIONS = builder.comment("Maximum seasonal block mutation attempts per server tick; minimum covers one leaf with snow and web")
+                .defineInRange("maxMutations", DEFAULT_MUTATIONS, CanopyWork.MINIMUM_MUTATIONS, 4096);
         INSPECTIONS = builder.comment("Maximum candidate and topology inspections per server tick")
                 .defineInRange("maxInspections", DEFAULT_INSPECTIONS, 64, 131072);
         builder.pop();

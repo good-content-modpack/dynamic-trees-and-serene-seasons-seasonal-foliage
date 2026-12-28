@@ -60,7 +60,21 @@ public final class GenerationCanopyData {
         return (long) FEATURE_DIAMETER_CHUNKS * FEATURE_DIAMETER_CHUNKS
                 * chunkSlots(minBuildHeight, maxBuildHeight);
     }
-    private static final Map<ChunkAccess, CompoundTag> CARRIERS = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<ChunkAccess, PendingReceipt> CARRIERS = Collections.synchronizedMap(new WeakHashMap<>());
+
+    private static final class PendingReceipt {
+        private CompoundTag raw;
+        private GenerationReceiptIndex indexed;
+        PendingReceipt(CompoundTag raw) { this.raw = raw; }
+        CompoundTag detached() { return indexed == null ? raw.copy() : indexed.detached(); }
+        GenerationReceiptIndex index() {
+            if (indexed == null) {
+                indexed = GenerationReceiptIndex.from(raw);
+                if (indexed != null) raw = null;
+            }
+            return indexed;
+        }
+    }
     private GenerationCanopyData() {}
 
     private static ChunkAccess carrier(ChunkAccess chunk) {
@@ -70,21 +84,21 @@ public final class GenerationCanopyData {
         synchronized (CARRIERS) {
             ChunkAccess from = carrier(source), to = carrier(target);
             if (from == to) return;
-            CompoundTag data = CARRIERS.get(from);
-            if (data != null) CARRIERS.put(to, data.copy());
+            PendingReceipt data = CARRIERS.get(from);
+            if (data != null) CARRIERS.put(to, new PendingReceipt(data.detached()));
         }
     }
     public static CompoundTag snapshot(ChunkAccess chunk) {
         synchronized (CARRIERS) {
-            CompoundTag data = CARRIERS.get(carrier(chunk));
-            return data == null ? new CompoundTag() : data.copy();
+            PendingReceipt data = CARRIERS.get(carrier(chunk));
+            return data == null ? new CompoundTag() : data.detached();
         }
     }
     public static void replace(ChunkAccess chunk, CompoundTag data) {
         synchronized (CARRIERS) {
             ChunkAccess owner = carrier(chunk);
             if (data.isEmpty()) CARRIERS.remove(owner);
-            else CARRIERS.put(owner, data.copy());
+            else CARRIERS.put(owner, new PendingReceipt(data.copy()));
             owner.setUnsaved(true);
         }
     }
@@ -104,7 +118,7 @@ public final class GenerationCanopyData {
         header.putString("species", species.getRegistryName().toString());
         header.putBoolean("tropical", sereneseasons.api.season.SeasonHelper.usesTropicalSeasons(region.getBiome(root)));
         header.putBoolean("header", true);
-        additions.computeIfAbsent(origin, ignored -> new ListTag()).add(header);
+        additions.computeIfAbsent(carrier(origin), ignored -> new ListTag()).add(header);
         Map<BlockPos, BlockState> exactLeaves = new HashMap<>();
         for (BlockPos pos : writes) {
             if (!region.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) continue;
@@ -138,7 +152,7 @@ public final class GenerationCanopyData {
             item.put("supportState", encode(restorable ? region.getBlockState(support) : Blocks.AIR.defaultBlockState()));
             item.putInt("status", 0); // pending: never infer removal from a later chunk scan
             ranked.add(item);
-            additions.computeIfAbsent(region.getChunk(pos.getX() >> 4, pos.getZ() >> 4),
+            additions.computeIfAbsent(carrier(region.getChunk(pos.getX() >> 4, pos.getZ() >> 4)),
                     ignored -> new ListTag()).add(item);
         }
         ranked.sort((a, b) -> {
@@ -154,27 +168,22 @@ public final class GenerationCanopyData {
             ranked.get(rank).putInt("count", ranked.size());
         }
         synchronized (CARRIERS) {
-            Map<ChunkAccess, CompoundTag> staged = new HashMap<>();
+            Map<ChunkAccess, PendingReceipt> staged = new HashMap<>();
             for (var entry : additions.entrySet()) {
-                CompoundTag data = snapshot(entry.getKey());
-                ListTag leaves = data.getList("leaves", Tag.TAG_COMPOUND);
-                Set<Long> replacedPositions = new java.util.HashSet<>();
-                for (Tag candidate : entry.getValue()) {
-                    CompoundTag leaf = (CompoundTag) candidate;
-                    if (!leaf.getBoolean("header")) replacedPositions.add(leaf.getLong("pos"));
-                }
-                leaves.removeIf(candidate -> {
-                    CompoundTag old = (CompoundTag) candidate;
-                    return old.getBoolean("header") && old.getLong("root") == root.asLong()
-                            || !old.getBoolean("header") && replacedPositions.contains(old.getLong("pos"));
-                });
-                if ((long) leaves.size() + entry.getValue().size() > maxReceiptEntries(
-                        entry.getKey().getMinBuildHeight(), entry.getKey().getMaxBuildHeight())) return false;
-                leaves.addAll(entry.getValue());
-                data.putInt("version", 1); data.put("leaves", leaves);
-                staged.put(entry.getKey(), data);
+                ChunkAccess chunk = entry.getKey();
+                PendingReceipt owned = CARRIERS.get(chunk);
+                if (owned == null) owned = new PendingReceipt(new CompoundTag());
+                GenerationReceiptIndex index = owned.index();
+                if (index == null || !index.canAdd(entry.getValue(), maxReceiptEntries(
+                        chunk.getMinBuildHeight(), chunk.getMaxBuildHeight()))) return false;
+                staged.put(chunk, owned);
             }
-            staged.forEach(GenerationCanopyData::replace);
+            // Validate the full generation before changing any chunk's receipt.
+            staged.forEach((chunk, owned) -> {
+                owned.index().addReviewed(additions.get(chunk));
+                CARRIERS.put(chunk, owned);
+                chunk.setUnsaved(true);
+            });
         }
         return additions.size() > 0;
     }
@@ -236,9 +245,9 @@ public final class GenerationCanopyData {
                 DynamicLeavesBlock childLeaves = (DynamicLeavesBlock) child.getBlock();
                 var childProperties = childLeaves.getProperties(child);
                 if (!sourceLeaves.getProperties(source).isCompatibleLeaves(childProperties)) continue;
-                Cell hydration = sourceLeaves.getHydrationCell(region, sourcePos, source, direction,
+                Cell hydration = sourceLeaves.getHydrationCell(region, sourcePos, source, direction.getOpposite(),
                         childProperties);
-                if (hydration.getValueFromSide(direction.getOpposite()) > 0) {
+                if (hydration.getValueFromSide(direction) > 0) {
                     parent.put(childPos, sourcePos);
                     frontier.addLast(childPos);
                 }
@@ -453,10 +462,11 @@ public final class GenerationCanopyData {
         boolean snowAbove = above.getY() < chunk.getMaxBuildHeight() && chunk.getBlockState(above).is(Blocks.SNOW);
         // As with canopy webs, a neighbor across a chunk edge is not evidence of lost
         // support during promotion. Never read or modify an unpublished neighbor.
-        List<CanopyVines.Edit> vines = CanopyVines.plan(species, pos, vine ->
+        var vines = CanopyVines.detailedPlan(species, pos, vine ->
                 chunk.getPos().equals(new net.minecraft.world.level.ChunkPos(vine)) ? chunk.getBlockState(vine) : null);
-        if (chunk.setBlockState(pos, Blocks.AIR.defaultBlockState(), false) == null) return false;
-        for (CanopyVines.Edit vine : vines) {
+        // Promotion cannot safely notify unpublished neighbors or finish an incomplete column.
+        if (!vines.complete() || chunk.setBlockState(pos, Blocks.AIR.defaultBlockState(), false) == null) return false;
+        for (CanopyVines.Edit vine : vines.edits()) {
             chunk.setBlockState(vine.pos(), vine.state(), false);
             level.getChunkSource().getLightEngine().checkBlock(vine.pos());
         }
@@ -508,7 +518,8 @@ public final class GenerationCanopyData {
             if (chunk.setBlockState(snow, Blocks.AIR.defaultBlockState(), false) == null)
                 throw new IllegalStateException("Could not clear unsupported generated canopy snow: " + snow);
             level.getChunkSource().getLightEngine().checkBlock(snow);
-            int y = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, snow.getX() & 15, snow.getZ() & 15);
+            int highest = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, snow.getX() & 15, snow.getZ() & 15);
+            int y = CanopyWork.snowDestinationY(highest);
             if (y >= snow.getY() || y <= chunk.getMinBuildHeight() || y >= chunk.getMaxBuildHeight()) continue;
             BlockPos ground = new BlockPos(snow.getX(), y, snow.getZ());
             BlockPos below = ground.below();
@@ -550,6 +561,6 @@ public final class GenerationCanopyData {
         CompoundTag data = event.getData().getCompound(KEY);
         if (!validatePayload(data, event.getChunk().getPos(),
                 event.getChunk().getMinBuildHeight(), event.getChunk().getMaxBuildHeight())) return;
-        CARRIERS.put(carrier(event.getChunk()), data.copy());
+        CARRIERS.put(carrier(event.getChunk()), new PendingReceipt(data.copy()));
     }
 }

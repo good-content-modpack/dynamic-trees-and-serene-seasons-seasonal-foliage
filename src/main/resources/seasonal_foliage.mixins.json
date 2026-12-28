@@ -4,6 +4,7 @@
   "package": "com.goodcontent.seasonalfoliage.mixin",
   "compatibilityLevel": "JAVA_17",
   "refmap": "seasonal_foliage.refmap.json",
+  "plugin": "com.goodcontent.seasonalfoliage.mixin.SeasonalMixinGate",
   "mixins": ["PodFormationMixin", "RootyDormancyMixin", "LeavesDormancyMixin", "RootRemovalMixin", "JoCodeBirthScopeMixin", "WorldGenLeafWritesMixin", "LevelChunkBirthPromotionMixin", "ChunkMapReadAccess"],
   "client": ["client.NativeCherryParticlesMixin", "client.DhSeasonalLeavesMixin"],
   "injectors": {"defaultRequire": 1}

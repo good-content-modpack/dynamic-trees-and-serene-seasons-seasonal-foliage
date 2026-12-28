@@ -61,13 +61,18 @@ def check_inventory(data, contract):
             "evergreen candidates do not cover approved names")
     require(not ({value.split(":", 1)[1] for value in verified} & unresolved),
             "evergreen candidate is both verified and unresolved")
+    require(verified == {"dynamictrees:azalea", "dtnatures_spirit:olive", "dtnatures_spirit:joshua",
+                         "dtfruitsdelight:orange", "dtfruitsdelight:mango", "dtfruitsdelight:lychee",
+                         "dtfruitsdelight:mangosteen", "dtfruitsdelight:durian"} and unresolved == {"cinnamon"},
+            "evergreen classification differs from approved reviewed paths")
     require(not (temperate | tropical) & verified, "evergreen candidate overlaps deciduous roster")
 
     unchanged = unique(data["explicitUnchangedVerifiedJarPaths"], "unchanged candidate")
     require({"dtnatures_spirit:ghaf", "dtnatures_spirit:saxaul",
-             "dtnatures_spirit:coconut", "dtfruitsdelight:bayberry"} <= unchanged,
-            "explicit unchanged cases missing")
-    require("clove" in data["explicitUnchangedUnresolved"], "clove preservation not recorded")
+             "dtnatures_spirit:coconut", "dtfruitsdelight:bayberry"} == unchanged,
+            "explicit unchanged classification differs from approved reviewed paths")
+    require(unique(data["explicitUnchangedUnresolved"], "unresolved unchanged candidate") == {"clove"},
+            "unresolved unchanged classification differs from approved reviewed paths")
     require("dtaether" in data["excludedNamespaces"], "Aether addon exclusion missing")
     require(not (temperate | tropical | verified) & unchanged, "unchanged candidate overlaps active policy")
 
@@ -90,7 +95,7 @@ def check_inventory(data, contract):
                           "TROPICAL" if species in tropical else
                           "EVERGREEN" if species in verified else "UNCHANGED")
         require(profile["habit"] == expected_habit, f"habit mismatch: {species}")
-        require("dynamictrees" in profile["requiredMods"], f"base DT dependency missing: {species}")
+        require(profile.get("requiredMods") == ["dynamictrees"], f"requiredMods must list only base Dynamic Trees: {species}")
         require(profile.get("optionalMods", []) == ([] if namespace == "dynamictrees" else [namespace]),
                 f"optional addon dependency mismatch: {species}")
     require(len(list((ROOT / "catalogue-draft").rglob("*.json"))) == 1,
