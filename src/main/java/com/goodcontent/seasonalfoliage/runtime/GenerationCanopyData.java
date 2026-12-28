@@ -464,8 +464,11 @@ public final class GenerationCanopyData {
         // support during promotion. Never read or modify an unpublished neighbor.
         var vines = CanopyVines.detailedPlan(species, pos, vine ->
                 chunk.getPos().equals(new net.minecraft.world.level.ChunkPos(vine)) ? chunk.getBlockState(vine) : null);
-        // Promotion cannot safely notify unpublished neighbors or finish an incomplete column.
-        if (!vines.complete() || chunk.setBlockState(pos, Blocks.AIR.defaultBlockState(), false) == null) return false;
+        // At a chunk edge the adjacent column may still be unpublished. Keep
+        // the leaf and every attachment intact rather than aborting promotion
+        // or requesting a neighboring chunk. Actual write failures remain fatal.
+        if (!vines.complete()) return true;
+        if (chunk.setBlockState(pos, Blocks.AIR.defaultBlockState(), false) == null) return false;
         for (CanopyVines.Edit vine : vines.edits()) {
             chunk.setBlockState(vine.pos(), vine.state(), false);
             level.getChunkSource().getLightEngine().checkBlock(vine.pos());
