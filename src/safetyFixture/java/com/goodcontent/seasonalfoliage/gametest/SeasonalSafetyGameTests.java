@@ -38,6 +38,16 @@ import java.util.UUID;
 @GameTestHolder(BetterSeasonalTrees.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class SeasonalSafetyGameTests {
+    private static final java.util.Map<ServerLevel, Set<ChunkPos>> interrupted = new java.util.WeakHashMap<>();
+
+    @net.minecraft.gametest.framework.AfterBatch(batch = "seasonal_safety")
+    public static void releaseInterruptedFixture(ServerLevel level) {
+        var owned = interrupted.remove(level);
+        if (owned == null) return;
+        for (ChunkPos chunk : owned) level.setChunkForced(chunk.x, chunk.z, false);
+        setPhase(level, 4.0);
+    }
+
     private static final ResourceLocation BIRCH = new ResourceLocation("dynamictrees:birch");
     private static final int PRUNED = 0, STONE = 1, FLUID = 2, REPLACED_ROOT = 3, REMOVED_BRANCH = 4;
 
@@ -50,6 +60,7 @@ public final class SeasonalSafetyGameTests {
         for (int index = 0; index < 5; index++)
             roots.add(h.absolutePos(new BlockPos(128 + index * 32, 2, 10)).atY(220));
         Set<ChunkPos> ownedForcedChunks = new LinkedHashSet<>();
+        interrupted.put(level, ownedForcedChunks);
         List<Map<BlockPos, BlockState>> summerLeaves = new ArrayList<>();
         BlockPos[] prunedLeaf = new BlockPos[1];
         BlockPos[] restoredLeaf = new BlockPos[1];
@@ -163,6 +174,7 @@ public final class SeasonalSafetyGameTests {
                     "Could not release fixture-owned chunk ticket: " + chunk);
             }
             ownedForcedChunks.clear();
+            interrupted.remove(level);
             h.succeed();
         });
     }

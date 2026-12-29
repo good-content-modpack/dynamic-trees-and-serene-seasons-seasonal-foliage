@@ -45,6 +45,14 @@ public final class SeasonalChunkGameTests {
 
     private SeasonalChunkGameTests() { }
 
+    private static final Map<ServerLevel, java.util.function.Consumer<ServerLevel>> interrupted = new java.util.WeakHashMap<>();
+
+    @net.minecraft.gametest.framework.AfterBatch(batch = "seasonal_chunk")
+    public static void releaseInterruptedFixture(ServerLevel level) {
+        var cleanup = interrupted.remove(level);
+        if (cleanup != null) cleanup.accept(level);
+    }
+
     @GameTest(batch = "seasonal_chunk", template = "seasonal_chunk", timeoutTicks = 2200)
     public static void interruptedCrossChunkCanopyDefersAndReenters(GameTestHelper h) {
         ServerLevel level = h.getLevel();
@@ -55,6 +63,11 @@ public final class SeasonalChunkGameTests {
                 ring.add(new ChunkPos(cx, cz));
         Map<BlockPos, BlockState> summer = new LinkedHashMap<>();
         boolean[] borderHeld = new boolean[1];
+        interrupted.put(level, world -> {
+            if (borderHeld[0]) world.getChunkSource().removeRegionTicket(ROOT_BORDER, ROOT_CHUNK, 0, ROOT_CHUNK);
+            for (ChunkPos chunk : ownedForced) world.setChunkForced(chunk.x, chunk.z, false);
+            setPhase(world, 4.0);
+        });
 
         h.runAtTickTime(1, () -> {
             setPhase(level, 4.0);
@@ -130,6 +143,7 @@ public final class SeasonalChunkGameTests {
                 borderHeld[0] = false;
             }
             setPhase(level, 4.0);
+            interrupted.remove(level);
             h.succeed();
         });
     }

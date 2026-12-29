@@ -46,6 +46,14 @@ public final class SeasonalInverseChunkGameTests {
 
     private SeasonalInverseChunkGameTests() { }
 
+    private static final java.util.Map<ServerLevel, java.util.function.Consumer<ServerLevel>> interrupted = new java.util.WeakHashMap<>();
+
+    @net.minecraft.gametest.framework.AfterBatch(batch = "seasonal_chunk_inverse")
+    public static void releaseInterruptedFixture(ServerLevel level) {
+        var cleanup = interrupted.remove(level);
+        if (cleanup != null) cleanup.accept(level);
+    }
+
     @GameTest(batch = "seasonal_chunk_inverse", template = "seasonal_chunk", timeoutTicks = 2200)
     public static void loadedCrownRespectsDormancyWithoutRoot(GameTestHelper h) {
         ServerLevel level = h.getLevel();
@@ -58,6 +66,11 @@ public final class SeasonalInverseChunkGameTests {
         java.util.Map<BlockPos,BlockState> original = new java.util.HashMap<>();
         BlockPos[] pendingCell = new BlockPos[1];
         boolean[] crownHeld = new boolean[1];
+        interrupted.put(level, world -> {
+            if (crownHeld[0]) world.getChunkSource().removeRegionTicket(CROWN_BORDER, CROWN_CHUNK, 0, CROWN_CHUNK);
+            for (ChunkPos chunk : ownedForced) world.setChunkForced(chunk.x, chunk.z, false);
+            setPhase(world, 4.0);
+        });
 
         h.runAtTickTime(1, () -> {
             setPhase(level, 4.0);
@@ -154,6 +167,7 @@ public final class SeasonalInverseChunkGameTests {
                 crownHeld[0] = false;
             }
             setPhase(level, 4.0);
+            interrupted.remove(level);
             h.succeed();
         });
     }

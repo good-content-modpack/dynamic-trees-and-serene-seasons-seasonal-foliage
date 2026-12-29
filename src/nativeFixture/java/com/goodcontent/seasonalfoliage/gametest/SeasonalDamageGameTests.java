@@ -32,12 +32,23 @@ import static com.goodcontent.seasonalfoliage.gametest.SeasonalPilotGameTests.*;
 @GameTestHolder(BetterSeasonalTrees.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class SeasonalDamageGameTests {
+    private static final Map<ServerLevel, Set<ChunkPos>> interrupted = new java.util.WeakHashMap<>();
+
+    @net.minecraft.gametest.framework.AfterBatch(batch = "seasonal_damage")
+    public static void releaseInterruptedFixture(ServerLevel level) {
+        var owned = interrupted.remove(level);
+        if (owned == null) return;
+        for (ChunkPos chunk : owned) level.setChunkForced(chunk.x, chunk.z, false);
+        setPhase(level, 4.0);
+    }
+
     @GameTest(template = "empty", batch = "seasonal_damage", timeoutTicks = 1800)
     public static void nativeDamageDoesNotBecomeRestoration(GameTestHelper h) {
         ServerLevel level = h.getLevel();
         List<BlockPos> roots = List.of(new BlockPos(2048, 220, 2048), new BlockPos(2096, 220, 2048),
                 new BlockPos(2144, 220, 2048), new BlockPos(2192, 220, 2048));
         Set<ChunkPos> ownedTickets = new LinkedHashSet<>();
+        interrupted.put(level, ownedTickets);
         int[] original = new int[4];
         BlockPos[] damaged = new BlockPos[2];
         BlockPos[] fire = new BlockPos[1];
@@ -67,8 +78,10 @@ public final class SeasonalDamageGameTests {
                 for (int x = (root.getX() >> 4) - 2; x <= (root.getX() >> 4) + 2; x++)
                     for (int z = (root.getZ() >> 4) - 2; z <= (root.getZ() >> 4) + 2; z++) {
                         ChunkPos chunk = new ChunkPos(x, z);
-                        if (!level.getForcedChunks().contains(chunk.toLong()) && ownedTickets.add(chunk))
-                            level.setChunkForced(x, z, true);
+                        if (!level.getForcedChunks().contains(chunk.toLong())) {
+                            h.assertTrue(level.setChunkForced(x, z, true), "Could not force damage fixture chunk " + chunk);
+                            ownedTickets.add(chunk);
+                        }
                     }
                 generate(h, root, "birch");
             }
@@ -177,7 +190,9 @@ public final class SeasonalDamageGameTests {
                     && find(level, roots.get(3), false).equals(controlWood),
                     "Restoration debited positive soil fertility or grew structural wood");
             System.out.println("SEASONAL_NATIVE_DAMAGE fire/explosion/felling/container/fertility PASS");
-            for (ChunkPos chunk : ownedTickets) level.setChunkForced(chunk.x, chunk.z, false);
+            for (ChunkPos chunk : ownedTickets)
+                h.assertTrue(level.setChunkForced(chunk.x, chunk.z, false), "Could not release damage fixture chunk " + chunk);
+            interrupted.remove(level);
             heldPhase[0] = Double.NaN;
             setPhase(level, 4.0);
             h.succeed();
