@@ -49,11 +49,12 @@ def visualId = providers.gradleProperty('visualAttempt').getOrElse(UUID.randomUU
 if (!(visualId ==~ /[A-Za-z0-9_-]{1,80}/)) throw new GradleException('Unsafe visualAttempt')
 def visualDir = file("evidence/visual/${visualId}")
 def orchardPack = providers.gradleProperty('visualOrchardPack').orNull
+def returnFixture = providers.gradleProperty('withReturnFixture').getOrElse('false').toBoolean()
 def persistenceId = providers.gradleProperty('persistenceAttempt').getOrElse(UUID.randomUUID().toString())
 def persistenceStage = providers.gradleProperty('persistenceStage').getOrElse('write')
 def persistenceMode = providers.gradleProperty('persistenceMode').getOrElse('winter')
 if (!(persistenceId ==~ /[A-Za-z0-9_-]{1,80}/) || !(persistenceStage in ['write', 'read']) ||
-        !(persistenceMode in ['winter', 'partialAutumn', 'earlyBranchDamage']))
+        !(persistenceMode in ['winter', 'partialAutumn', 'earlyBranchDamage', 'partialGrowth']))
     throw new GradleException('Unsafe persistence attempt/stage/mode')
 def persistenceDir = file("evidence/persistence/${persistenceId}")
 
@@ -90,6 +91,7 @@ minecraft {
         gameTestServer {
             workingDirectory attemptDir
             property 'forge.enabledGameTestNamespaces', 'seasonal_foliage'
+            if (returnFixture) property 'seasonal_foliage.returnFixture', 'true'
             mods { seasonal_foliage { source sourceSets.nativeFixture; source sourceSets.safetyFixture; source sourceSets.chunkFixture } }
             args '--nogui', '--spawnPos', '0,100,0'
         }
@@ -110,6 +112,7 @@ dependencies {
     implementation fg.deobf('curse.maven:serene-seasons-291874:8246702')
     implementation fg.deobf('curse.maven:glitchcore-955399:5787839')
     runtimeOnly fg.deobf('curse.maven:patchouli-306770:7731017')
+    if (returnFixture) runtimeOnly fg.deobf('curse.maven:unloaded-activity-831523:5578486')
     if (orchardPack) {
         visualHarnessRuntimeOnly fg.deobf('curse.maven:dynamic-trees-fruits-delight-1360918:7079680')
         visualHarnessRuntimeOnly fg.deobf('curse.maven:fruits-delight-943774:9787900')
@@ -171,11 +174,19 @@ def claimEvidenceDirectory = { File directory ->
     java.nio.file.Files.createDirectories(directory.toPath().parent, attributes)
     java.nio.file.Files.createDirectory(directory.toPath(), attributes)
 }
+def fixtureTerrain = 'generator-settings=' + groovy.json.JsonOutput.toJson([
+        layers: [[block: 'minecraft:bedrock', height: 1], [block: 'minecraft:dirt', height: 2],
+                 [block: 'minecraft:grass_block', height: 1]], biome: 'minecraft:plains',
+        features: false, lakes: false, structure_overrides: []]) + '\n'
 tasks.register('prepareNativeAttempt') {
     doLast {
         claimEvidenceDirectory(attemptDir)
         copy { from 'src/nativeFixture/fixture'; into attemptDir }
-        new File(attemptDir, 'server.properties').text = 'level-seed=8675309\nlevel-type=minecraft:flat\ngenerate-structures=false\nmax-tick-time=120000\nview-distance=6\nsimulation-distance=6\n' 
+        if (returnFixture) {
+            def orchard = new File(attemptDir, 'world/datapacks/return_fixture')
+            copy { from 'src/nativeFixture/returnFixture'; into orchard }
+        }
+        new File(attemptDir, 'server.properties').text = fixtureTerrain + 'level-seed=8675309\nlevel-type=minecraft:flat\ngenerate-structures=false\nmax-tick-time=120000\nview-distance=6\nsimulation-distance=6\n'
         copy {
             from 'src/nativeFixture/resources/gameteststructures', 'src/safetyFixture/resources/gameteststructures', 'src/chunkFixture/resources/gameteststructures'
             into new File(attemptDir, 'gameteststructures')
@@ -218,7 +229,7 @@ tasks.register('preparePersistenceAttempt') {
             claimEvidenceDirectory(persistenceDir)
             copy { from 'src/nativeFixture/fixture'; into persistenceDir }
             new File(persistenceDir, 'eula.txt').text = 'eula=true\n'
-            new File(persistenceDir, 'server.properties').text = 'level-seed=8675309\nlevel-type=minecraft:flat\ngenerate-structures=false\nmax-tick-time=120000\nview-distance=6\nsimulation-distance=6\nserver-ip=127.0.0.1\nserver-port=0\nonline-mode=false\n'
+            new File(persistenceDir, 'server.properties').text = fixtureTerrain + 'level-seed=8675309\nlevel-type=minecraft:flat\ngenerate-structures=false\nmax-tick-time=120000\nview-distance=6\nsimulation-distance=6\nserver-ip=127.0.0.1\nserver-port=0\nonline-mode=false\n'
         } else {
             exec {
                 commandLine 'python3', '-B', 'scripts/verify_persistence.py', persistenceDir.absolutePath,
@@ -231,7 +242,7 @@ tasks.matching { it.name.startsWith('prepareRunServer') }.configureEach { depend
 tasks.register('runPersistenceServer') { dependsOn 'runServer' }
 tasks.register('verifyNativeLog', Exec) {
     dependsOn 'runGameTestServer'
-    commandLine 'python3', '-B', 'scripts/verify_native.py', new File(attemptDir, 'logs/latest.log').absolutePath, '9'
+    commandLine 'python3', '-B', 'scripts/verify_native.py', new File(attemptDir, 'logs/latest.log').absolutePath, '13'
 }
 tasks.register('verifyRuntimeJar', Exec) {
     dependsOn 'stageRuntimeJar'

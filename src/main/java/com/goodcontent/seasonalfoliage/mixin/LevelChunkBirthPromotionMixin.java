@@ -16,5 +16,6 @@ public abstract class LevelChunkBirthPromotionMixin {
     private void seasonal$promote(ServerLevel level, ProtoChunk source,
                                   LevelChunk.PostLoadProcessor processor, CallbackInfo ci) {
         GenerationCanopyData.transfer(source, (LevelChunk) (Object) this);
+        com.goodcontent.seasonalfoliage.runtime.ReturnGrowth.transfer(source, (LevelChunk) (Object) this);
     }
 }

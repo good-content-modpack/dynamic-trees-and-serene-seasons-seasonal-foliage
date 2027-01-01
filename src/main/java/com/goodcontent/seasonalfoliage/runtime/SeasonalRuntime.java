@@ -55,6 +55,7 @@ public final class SeasonalRuntime {
         SeasonalRuntimeConfig.register();
         MinecraftForge.EVENT_BUS.register(SeasonalRuntime.class);
         MinecraftForge.EVENT_BUS.register(GenerationCanopyData.class);
+        MinecraftForge.EVENT_BUS.register(ReturnGrowth.class);
     }
     @SubscribeEvent public static void onGenerated(SpeciesPostGenerationEvent event) {
         GeneratedTreeWrites.afterGeneration(event);
@@ -88,6 +89,7 @@ public final class SeasonalRuntime {
             ensureTracked(level, event.getPos());
     }
     public static void onRootReplaced(ServerLevel level, BlockPos root) {
+        ReturnGrowth.invalidate(level, root, false);
         Work work = LEVELS.get(level);
         if (work == null) return;
         work.forget(root);
@@ -95,6 +97,7 @@ public final class SeasonalRuntime {
         if (positions != null) positions.remove(root);
     }
     public static void onBranchReplaced(ServerLevel level, BlockPos branch) {
+        ReturnGrowth.invalidate(level, branch, true);
         Work work = LEVELS.get(level);
         if (work != null && work.active != null && work.active.seen.contains(branch)) work.restart();
     }
@@ -140,12 +143,18 @@ public final class SeasonalRuntime {
     }
     public static boolean ensureTracked(ServerLevel level, BlockPos root) {
         LevelChunk chunk = publishedChunk(level, root);
-        if (chunk == null || SeasonClock.read(level) == null || !(chunk.getBlockState(root).getBlock() instanceof RootyBlock block)
-                || eligible(level, root, living(level, root, block)) == null) return false;
+        if (chunk == null || SeasonClock.read(level) == null || !(chunk.getBlockState(root).getBlock() instanceof RootyBlock block)) return false;
+        if (trackableProfile(level, chunk, root, living(level, root, block)) == null) return false;
         Work work = work(level);
         work.track(root);
         work.pending.add(root.immutable());
         return true;
+    }
+    private static SpeciesProfile trackableProfile(ServerLevel level, LevelChunk chunk, BlockPos root, Species species) {
+        var profile = eligible(level, root, species);
+        if (profile == null && species != null && ReturnGrowth.nativeApple(SeasonalCatalogue.profile(species.getRegistryName())))
+            ReturnGrowth.observe(level, chunk, root, species.getRegistryName());
+        return profile; // A structural receipt alone never enrolls a canopy.
     }
     public static boolean dormantRoot(ServerLevel level, BlockPos root, BlockState state, RootyBlock block) {
         var clock = SeasonClock.read(level);
@@ -185,6 +194,7 @@ public final class SeasonalRuntime {
         }
         rotation++;
         budget = new BudgetSnapshot(mutations, inspections, mutationLimit, inspectionLimit, roots, chunks);
+        ReturnGrowth.finishTick(inspectionLimit - inspections, mutationLimit - mutations);
     }
     private static final class Work {
         final Map<ChunkPos,Integer> scans = new LinkedHashMap<>();
@@ -237,7 +247,7 @@ public final class SeasonalRuntime {
             }
             // A resumed leaf/vine unit needs its full bounded planning slice before
             // scan or rollover takes budget. Rotation gives each level the first turn.
-            if (active != null && active.frontier.isEmpty() && !active.remove.isEmpty()) {
+            if (active != null && (active.pathDeferred || active.frontier.isEmpty() && !active.remove.isEmpty())) {
                 Crown resumed = active;
                 if (!resumed.advance(level,this)) return;
                 if (active == resumed) active = null;
@@ -266,9 +276,10 @@ public final class SeasonalRuntime {
                     if (!(chunk.getBlockState(root).getBlock() instanceof RootyBlock block)) { forget(root); continue; }
                     var living = readRoot(level,root,block);
                     if (living.unavailable() != null) { defer(root,living.unavailable()); continue; }
-                    var profile = eligible(level,root,living.species());
+                    var profile = trackableProfile(level, chunk, root, living.species());
                     if (profile == null) { forget(root); continue; }
                     profiles.put(root,profile);
+                    ReturnGrowth.observe(level, chunk, root, profile.speciesId());
                     active = new Crown(root,living.trunk(),living.species(),profile,local(clock,profile));
                 }
                 Crown job = active;
@@ -330,6 +341,8 @@ public final class SeasonalRuntime {
         final BlockPos trunk;
         final Set<BlockPos> seen = new HashSet<>();
         final Set<BlockPos> otherSupport = new HashSet<>();
+        final CanopySupport support = new CanopySupport();
+        boolean pathDeferred;
         boolean incomplete;
         final Set<ChunkPos> chunks = new HashSet<>();
         final Deque<BlockPos> frontier = new ArrayDeque<>(), remove = new ArrayDeque<>();
@@ -343,6 +356,8 @@ public final class SeasonalRuntime {
             frontier.add(trunk); seen.add(trunk); chunks.add(new ChunkPos(trunk));
         }
         boolean advance(ServerLevel level, Work work) {
+            pathDeferred = false;
+            BlockPos checked = null;
             while (!frontier.isEmpty() && seen.size() <= 81920) {
                 if (inspections + 8 > inspectionLimit || mutations >= mutationLimit) return false;
                 BlockPos source = frontier.peek();
@@ -350,6 +365,28 @@ public final class SeasonalRuntime {
                 if (src == null) { waitFor(work, source); return true; }
                 BlockState from = src.getBlockState(source);
                 boolean branch = from.getBlock() instanceof BranchBlock wood && wood.getFamily() == species.getFamily();
+                if (!shedding && !checkSummer && !branch && leaf(from) && !source.equals(checked)) {
+                    // The BFS can span ticks. A picked bridge must not let a queued
+                    // cluster seed more leaves, even if its neighbors still hydrate it.
+                    BlockState[] child = {from};
+                    var path = support.check(source, inspectionLimit - inspections - 8, inspectionLimit - 8,
+                            (parent, toChild, wood) -> {
+                                inspections++;
+                                var parentChunk = publishedChunk(level, parent);
+                                if (parentChunk == null) { waitFor(work, parent); return false; }
+                                BlockState state = parentChunk.getBlockState(parent);
+                                if (wood ? !(state.getBlock() instanceof BranchBlock b && b.getFamily() == species.getFamily())
+                                         : !leaf(state)) return false;
+                                if (!supportsLeaf(level, parent, state, child[0], toChild)) return false;
+                                child[0] = state;
+                                return true;
+                            });
+                    if (path == CanopySupport.Path.DEFER) { pathDeferred = true; return false; }
+                    if (path == CanopySupport.Path.BROKEN) {
+                        frontier.remove(); side = 0; inspections++; continue;
+                    }
+                    checked = source;
+                }
                 Direction direction = SIDES[side];
                 BlockPos pos = source.relative(direction);
                 if (++side == 6) { frontier.remove(); side = 0; }
@@ -374,18 +411,23 @@ public final class SeasonalRuntime {
                     if (checkSummer) return true;
                     if (!supportsLeaf(level,source,from,state,direction)) continue;
                     seen.add(pos); frontier.add(pos);
-                    if (shedding && !keep) remove.addFirst(pos);
+                    support.link(pos, direction);
+                    if (shedding) remove.addFirst(pos);
                 } else if (!checkSummer && !shedding && keep && state.isAir() && state.getFluidState().isEmpty() && neighbors(level,work,pos)) {
                     var properties = species.getLeavesProperties();
                     var leaves = properties.getDynamicLeavesBlock().orElse(null);
                     if (leaves == null) continue;
                     int hydration = leaves.getHydrationLevelFromNeighbors(level, pos, properties);
-                    if (hydration <= 0 || !leaves.hasAdequateLight(properties.getDynamicLeavesState(hydration), level, properties, pos)) continue;
+                    if (hydration <= 0) continue;
+                    BlockState proposed = properties.getDynamicLeavesState(hydration);
+                    if (!leaf(proposed) || !supportsLeaf(level, source, from, proposed, direction)
+                            || !leaves.hasAdequateLight(proposed, level, properties, pos)) continue;
                     mutations++;
                     planting = true;
                     try {
                         if (leaves.growLeavesIfLocationIsSuitable(level, properties, pos, hydration)) {
                             seen.add(pos); frontier.add(pos);
+                            support.link(pos, direction);
                         }
                     } finally { planting = false; }
                 }
@@ -411,13 +453,16 @@ public final class SeasonalRuntime {
                 if (mutations >= mutationLimit || inspections + 16 > inspectionLimit) return false;
                 var pos = remove.peek(); var chunk = publishedChunk(level, pos); inspections++;
                 if (chunk == null) waitFor(work, pos);
-                else if (leaf(chunk.getBlockState(pos))) {
+                else if (leaf(chunk.getBlockState(pos)) && !support.retain(pos, support.selected(pos,
+                        p -> CanopySeason.keep(root.asLong(), p.asLong(), coverage)))) {
                     var result = shed(level, chunk, pos, profile);
                     if (result.unavailable() != null) {
                         waitFor(work, result.unavailable());
                         return true; // Release this crown until the missing chunk is published.
                     }
                     if (result.retry()) return false;
+                    inspections++;
+                    if (leaf(chunk.getBlockState(pos))) support.retain(pos, true);
                 }
                 remove.remove();
             }

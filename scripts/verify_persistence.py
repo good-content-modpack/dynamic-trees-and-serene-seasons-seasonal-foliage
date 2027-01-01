@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 EXPECTED_PARENT = Path(__file__).resolve().parents[1] / 'evidence' / 'persistence'
-MODES = {'winter', 'partialAutumn', 'earlyBranchDamage'}
+MODES = {'winter', 'partialAutumn', 'earlyBranchDamage', 'partialGrowth'}
 
 
 def require(condition, message):
@@ -55,7 +55,10 @@ def verify_write(attempt, expected_mode=None):
     verify_receipt(write, 'write', attempt, baseline)
     require(len(baseline['leaves']) >= 20 and len(baseline['branches']) >= 5, 'Incomplete canopy baseline')
     require(write['leaves'] == len(baseline['savedLeaves']), 'Saved canopy count differs from write receipt')
-    if mode == 'partialAutumn':
+    if mode == 'partialGrowth':
+        require(type(baseline['growthIdentity']) is int and baseline['savedLeaves'] == baseline['leaves'],
+                'Expected a partial growth interval and intact summer canopy')
+    elif mode == 'partialAutumn':
         require(0 < write['leaves'] < len(baseline['leaves']), 'Expected an intermediate autumn canopy')
     else:
         require(write['leaves'] == 0, 'Expected a bare saved canopy')

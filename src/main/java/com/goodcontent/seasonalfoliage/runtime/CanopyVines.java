@@ -68,6 +68,19 @@ final class CanopyVines {
 
     static Plan detailedPlan(ResourceLocation species, BlockPos leaf, Function<BlockPos, BlockState> read,
                              Function<BlockState, ResourceLocation> blockId) {
+        return detailedPlan(species, leaf, read, blockId, pos -> true);
+    }
+
+    /** At promotion only local faces are ours to edit. An out-of-chunk side is not
+     * an incomplete local column, and must not veto every edge leaf's removal. */
+    static Plan publicationPlan(ResourceLocation species, BlockPos leaf, Function<BlockPos, BlockState> read,
+                                java.util.function.Predicate<BlockPos> local) {
+        return detailedPlan(species, leaf, read, state -> ForgeRegistries.BLOCKS.getKey(state.getBlock()), local);
+    }
+
+    private static Plan detailedPlan(ResourceLocation species, BlockPos leaf, Function<BlockPos, BlockState> read,
+                                     Function<BlockState, ResourceLocation> blockId,
+                                     java.util.function.Predicate<BlockPos> local) {
         List<Edit> edits = new ArrayList<>();
         var staged = new java.util.HashMap<BlockPos, BlockState>();
         staged.put(leaf, Blocks.AIR.defaultBlockState());
@@ -93,6 +106,7 @@ final class CanopyVines {
         }
         for (Direction side : SIDES) {
             BlockPos pos = leaf.relative(side);
+            if (!local.test(pos)) continue;
             Direction face = side.getOpposite();
             BlockState state = plannedRead.apply(pos);
             if (state == null) return Plan.incomplete();

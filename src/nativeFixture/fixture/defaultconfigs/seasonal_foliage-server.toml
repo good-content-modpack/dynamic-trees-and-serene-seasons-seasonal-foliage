@@ -1,0 +1,3 @@
+[work]
+# Disposable native test only. Production default is disabled.
+treeReturnLimit = 8

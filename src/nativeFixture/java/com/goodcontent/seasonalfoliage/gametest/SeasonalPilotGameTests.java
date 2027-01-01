@@ -177,6 +177,8 @@ public final class SeasonalPilotGameTests {
         });
         h.runAtTickTime(1400, () -> {
             for (int i = 0; i < 2; i++) {
+                System.out.println("SEASONAL_PRE_AUTUMN species=" + species[i] + " initial=" + originalLeaves.get(i).size()
+                        + " regrown=" + find(level, roots.get(i), true).size());
                 h.assertTrue(!SeasonalRuntime.inspectSnapshot(level, roots.get(i)).queued(), "Regrowth failed to drain");
             }
             setPhase(level, 8.5);
@@ -184,6 +186,8 @@ public final class SeasonalPilotGameTests {
         h.runAtTickTime(1600, () -> {
             for (int i = 0; i < 2; i++) {
                 int remaining = find(level, roots.get(i), true).size();
+                System.out.println("SEASONAL_AUTUMN species=" + species[i] + " remaining=" + remaining
+                        + " work=" + SeasonalRuntime.inspectSnapshot(level, roots.get(i)));
                 h.assertTrue(remaining > 0 && remaining < originalLeaves.get(i).size(),
                         "Partial autumn expected for " + species[i] + ", got " + remaining);
             }

@@ -11,6 +11,7 @@ public final class SeasonalRuntimeConfig {
     private static final ForgeConfigSpec SPEC;
     private static final ForgeConfigSpec.IntValue MUTATIONS;
     private static final ForgeConfigSpec.IntValue INSPECTIONS;
+    private static final ForgeConfigSpec.IntValue RETURN_LIMIT;
     private static boolean registered;
 
     static {
@@ -20,6 +21,8 @@ public final class SeasonalRuntimeConfig {
                 .defineInRange("maxMutations", DEFAULT_MUTATIONS, CanopyWork.MINIMUM_MUTATIONS, 4096);
         INSPECTIONS = builder.comment("Maximum candidate and topology inspections per server tick")
                 .defineInRange("maxInspections", DEFAULT_INSPECTIONS, 64, 131072);
+        RETURN_LIMIT = builder.comment("Maximum sampled opportunities per returning juvenile tree. 0 disables. Disposable test worlds only.")
+                .defineInRange("treeReturnLimit", 0, 0, 32);
         builder.pop();
         SPEC = builder.build();
     }
@@ -33,6 +36,7 @@ public final class SeasonalRuntimeConfig {
         }
     }
 
+    public static int returnLimit() { return RETURN_LIMIT.get(); }
     public static int maxMutations() { return MUTATIONS.get(); }
     public static int maxInspections() { return INSPECTIONS.get(); }
 }

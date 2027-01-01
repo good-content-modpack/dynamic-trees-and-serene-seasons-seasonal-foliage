@@ -385,7 +385,8 @@ public final class GenerationCanopyData {
                 && hasEligiblePending(data))
             throw new IllegalStateException("Missing seasonal clock before publication of " + chunk.getPos());
         Set<BlockPos> canopySnow = new HashSet<>(), canopyWebs = new HashSet<>();
-        Map<BlockPos, ResourceLocation> unsupportedKept = new HashMap<>();
+        Map<BlockPos, ResourceLocation> kept = new HashMap<>();
+        Set<BlockPos> externalParents = new HashSet<>();
         if (reading != null) for (Tag value : data.getList("leaves", Tag.TAG_COMPOUND)) {
             CompoundTag item = (CompoundTag) value;
             if (!eligiblePending(item)) continue;
@@ -407,17 +408,26 @@ public final class GenerationCanopyData {
             double shed = SpringBirthSchedule.rankedDeadline(profile.shedStart(), profile.shedEnd() - profile.shedStart(),
                     rank, count, jitter);
             if (!SpringBirthSchedule.initialLeafAbsent(phase, restore, shed)) {
-                if (!item.getBoolean("restorable")) unsupportedKept.put(pos, species);
+                kept.put(pos, species);
+                // The generation BFS saw both chunks. Preserve a recorded crossing
+                // without treating every empty chunk border as a supporting branch.
+                BlockPos parent = BlockPos.of(item.getLong("support"));
+                if (item.getBoolean("restorable") && !chunk.getPos().equals(new ChunkPos(parent)))
+                    externalParents.add(parent);
                 continue;
             }
             if (!removeBeforePublication(level, chunk, pos, species, canopySnow, canopyWebs))
                 throw new IllegalStateException("Could not initialize generated leaf at " + pos);
         }
-        for (var entry : unsupportedKept.entrySet()) {
-            BlockPos pos = entry.getKey();
-            if (isolatedWithinChunk(chunk, pos)
-                    && !removeBeforePublication(level, chunk, pos, entry.getValue(), canopySnow, canopyWebs))
-                throw new IllegalStateException("Could not clear isolated generated leaf: " + pos);
+        // Check the final canopy, not the original receipt: even a previously supported
+        // leaf can lose its bridge. Protect non-receipt leaves and recorded border links.
+        for (BlockPos pos : CanopySupport.detached(kept.keySet(), neighbor -> {
+            if (!chunk.getPos().equals(new ChunkPos(neighbor))) return externalParents.contains(neighbor);
+            Block block = chunk.getBlockState(neighbor).getBlock();
+            return block instanceof BranchBlock || block instanceof DynamicLeavesBlock;
+        })) {
+            if (!removeBeforePublication(level, chunk, pos, kept.get(pos), canopySnow, canopyWebs))
+                throw new IllegalStateException("Could not clear detached generated leaf: " + pos);
         }
         settleCanopySnow(level, chunk, canopySnow);
         clearUnsupportedCanopyWebs(level, chunk, canopyWebs);
@@ -462,11 +472,9 @@ public final class GenerationCanopyData {
         boolean snowAbove = above.getY() < chunk.getMaxBuildHeight() && chunk.getBlockState(above).is(Blocks.SNOW);
         // As with canopy webs, a neighbor across a chunk edge is not evidence of lost
         // support during promotion. Never read or modify an unpublished neighbor.
-        var vines = CanopyVines.detailedPlan(species, pos, vine ->
-                chunk.getPos().equals(new net.minecraft.world.level.ChunkPos(vine)) ? chunk.getBlockState(vine) : null);
-        // At a chunk edge the adjacent column may still be unpublished. Keep
-        // the leaf and every attachment intact rather than aborting promotion
-        // or requesting a neighboring chunk. Actual write failures remain fatal.
+        var vines = CanopyVines.publicationPlan(species, pos, chunk::getBlockState,
+                vine -> chunk.getPos().equals(new ChunkPos(vine)));
+        // Preserve attachments when a local column cannot be completely planned.
         if (!vines.complete()) return true;
         if (chunk.setBlockState(pos, Blocks.AIR.defaultBlockState(), false) == null) return false;
         for (CanopyVines.Edit vine : vines.edits()) {
@@ -480,18 +488,6 @@ public final class GenerationCanopyData {
         // LevelChunk maintains section/heightmap state; schedule the native light update
         // without asking the server chunk cache to load or await anything.
         level.getChunkSource().getLightEngine().checkBlock(pos);
-        return true;
-    }
-    private static boolean isolatedWithinChunk(LevelChunk chunk, BlockPos pos) {
-        if (!(chunk.getBlockState(pos).getBlock() instanceof DynamicLeavesBlock)) return false;
-        for (Direction direction : Direction.values()) {
-            BlockPos neighbor = pos.relative(direction);
-            // An unpublished neighbor cannot safely be read through ServerLevel.
-            if (!chunk.getPos().equals(new net.minecraft.world.level.ChunkPos(neighbor))) return false;
-            BlockState state = chunk.getBlockState(neighbor);
-            if (state.getBlock() instanceof DynamicLeavesBlock || state.getBlock() instanceof BranchBlock)
-                return false;
-        }
         return true;
     }
     private static void clearUnsupportedCanopyWebs(ServerLevel level, LevelChunk chunk, Set<BlockPos> canopyWebs) {

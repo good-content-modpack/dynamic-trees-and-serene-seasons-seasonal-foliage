@@ -66,6 +66,12 @@ public final class CanopyVinesGameTests {
                 "Nature's Spirit hanging vines must still match the tree's species, not just its path");
         h.assertTrue(CanopyVines.plan(MAHOGANY, LEAF, pos -> pos.getX() > 15 ? null : Blocks.AIR.defaultBlockState(), unused -> null).isEmpty(),
                 "Do not sweep an unpublished neighboring chunk");
+        var edgePlan = CanopyVines.publicationPlan(MAHOGANY, LEAF, pos -> {
+            h.assertTrue(pos.getX() <= 15, "Promotion read an unpublished neighbor");
+            return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+        }, pos -> pos.getX() <= 15);
+        h.assertTrue(edgePlan.complete() && edgePlan.edits().stream().map(CanopyVines.Edit::pos).toList()
+                .equals(List.of(ceilingVine)), "A chunk edge must not veto leaf removal or skip local attachments");
         h.assertTrue(CanopyVines.plan(MAHOGANY, LEAF, pos -> pos.equals(top) || pos.equals(top.above())
                 ? west : Blocks.AIR.defaultBlockState(), unused -> null).isEmpty(), "Keep a face inherited from a vine above");
         h.succeed();

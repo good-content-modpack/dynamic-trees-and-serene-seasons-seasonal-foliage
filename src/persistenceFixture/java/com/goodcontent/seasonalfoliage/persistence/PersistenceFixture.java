@@ -28,6 +28,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.saveddata.SavedData;
+import com.goodcontent.seasonalfoliage.runtime.GrowthRestart;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
@@ -129,8 +130,8 @@ public final class PersistenceFixture {
         stage = System.getProperty("seasonal_foliage.persistenceStage", "");
         require(stage.equals("write") || stage.equals("read"), "persistenceStage must be write or read");
         mode = System.getProperty("seasonal_foliage.persistenceMode", "winter");
-        require(mode.equals("winter") || mode.equals("partialAutumn") || mode.equals("earlyBranchDamage"),
-            "persistenceMode must be winter, partialAutumn, or earlyBranchDamage");
+        require(mode.equals("winter") || mode.equals("partialAutumn") || mode.equals("earlyBranchDamage") || mode.equals("partialGrowth"),
+            "Unknown persistence mode");
         String bound = System.getProperty("seasonal_foliage.persistenceParent", "");
         require(!bound.isBlank(), "missing configured persistence evidence parent");
         Path parent = Path.of(bound);
@@ -217,12 +218,13 @@ public final class PersistenceFixture {
             summer.add("branches", branches);
             require(SeasonalRuntime.ensureTracked(level, ROOT), "native birch root not admitted");
             summer.addProperty("rootState", stateKey(level.getBlockState(ROOT)));
-            setPhase(level, mode.equals("partialAutumn") ? 8.5 : 9.1);
+            if (!mode.equals("partialGrowth")) setPhase(level, mode.equals("partialAutumn") ? 8.5 : 9.1);
         }
         require(tick <= WRITE_DEADLINE, "write deadline exceeded");
         if (tick < 200 || SeasonalRuntime.inspectSnapshot(level, ROOT).queued()) return;
         var remaining = leafPositions(level);
-        require(mode.equals("partialAutumn") ? !remaining.isEmpty() && remaining.size() < summer.getAsJsonArray("leaves").size()
+        require(mode.equals("partialGrowth") ? longs(remaining).equals(summer.getAsJsonArray("leaves"))
+                : mode.equals("partialAutumn") ? !remaining.isEmpty() && remaining.size() < summer.getAsJsonArray("leaves").size()
                 : remaining.isEmpty(), "unexpected canopy at save: " + remaining.size());
         require(branchStates(level).equals(summer.getAsJsonArray("branches")), "shedding changed wood");
         require(stateKey(level.getBlockState(ROOT)).equals(summer.get("rootState").getAsString()), "root changed");
@@ -239,6 +241,7 @@ public final class PersistenceFixture {
             baseline.addProperty("damageBranch", branch.asLong());
             baseline.addProperty("damageBranchState", stateKey(level.getBlockState(branch)));
         }
+        if (mode.equals("partialGrowth")) baseline.addProperty("growthIdentity", GrowthRestart.write(level));
         require(server.saveEverything(false, true, true), "write stage world save failed");
         writeJson("baseline.json", baseline);
         finish(server, level);
@@ -259,9 +262,11 @@ public final class PersistenceFixture {
             require(mode.equals("earlyBranchDamage") == (earlyBranch != null), "startup damage did not run");
             if (earlyBranch == null) expectedWood = baseline.getAsJsonArray("branches");
             var clock = SeasonClock.read(level);
-            require(clock != null && (mode.equals("partialAutumn") ? clock.phase() >= 8.5 && clock.phase() < 9
+            require(clock != null && (mode.equals("partialGrowth") ? clock.phase() >= 4 && clock.phase() < 5
+                    : mode.equals("partialAutumn") ? clock.phase() >= 8.5 && clock.phase() < 9
                     : clock.phase() >= 9 && clock.phase() < 10), "wrong saved season");
-            if (mode.equals("partialAutumn")) setPhase(level, 9.1);
+            if (mode.equals("partialGrowth")) GrowthRestart.read(level, baseline.get("growthIdentity").getAsLong());
+            if (mode.equals("partialAutumn") || mode.equals("partialGrowth")) setPhase(level, 9.1);
         }
         if (tick < 200) return;
         require(stateKey(level.getBlockState(ROOT)).equals(baseline.get("rootState").getAsString()), "root or fertility changed");
